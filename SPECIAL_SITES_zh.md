@@ -276,6 +276,8 @@ Surf 检测到付费墙后会先请求 `wallhop.io`（依次尝试 `https://wall
 5. 如果 HTML 内容为空，尝试从 JavaScript 变量中解析（支持 `JsDecode` 解密）
 6. 返回完整的 HTML 文档
 
+**HTML 输出**: handler 返回的文档只保留正文标记，内容提取阶段会丢掉原页面的 `<head>`（Readability 的 rescue 路径只留下 `<html><body>…`，甚至返回裸片段）。因此保存 HTML 时统一由 `OutputHandler._ensure_complete_html_document()` 补齐 `<!DOCTYPE>`、`<head>`、`<title>`、charset 与 viewport：标题优先用文档自带的 `<title>`，缺失时回退到解析出的文章标题（微信即 `#activity-name` / `document.title`）。已经是完整文档的页面（`-e raw`）保持原样。
+
 **User-Agent**:
 ```
 Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile MicroMessenger/8.0.30

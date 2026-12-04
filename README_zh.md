@@ -218,6 +218,8 @@ uv run surf "https://example.com" -h --html-inline     # 自包含单文件
 
 `--html-inline` 会把外部 CSS/JS 内联进文件，离线也能独立打开（默认值由 `[Output] html_inline` 控制）。
 
+保存的文件始终是完整文档：内容提取只保留正文标记（有时只是一个裸片段），因此 `surf` 会围绕它重建 `<!DOCTYPE>`、`<head>`、`<title>` 和编码声明，标题取自原页面或已解析出的文章标题。已经是完整文档的页面（`-e raw`）则原样写出。
+
 ### PDF
 
 PDF 由文档的 HTML 渲染而来，因此并不强制需要浏览器。`[Output] pdf_engine` 引擎链按顺序尝试：

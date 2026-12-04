@@ -163,6 +163,7 @@ For exact regex patterns and handler names, see `SPECIAL_SITE_HANDLERS` in `surf
 
 ### WeChat / Xiaohongshu
 - Default: no proxy, no translation (unless overridden).
+- The WeChat handler returns only the article markup, and the extraction stage drops the page's `<head>` (Readability's rescue path leaves `<html><body>…`, or even a bare fragment). `OutputHandler._ensure_complete_html_document()` therefore rebuilds `<!DOCTYPE>`, `<head>`, `<title>`, charset and viewport when HTML is saved: the title comes from the document's own `<title>` and falls back to the resolved article title (`#activity-name` / `document.title` for WeChat). Pages that already arrive as a complete document (`-e raw`) are written unchanged.
 - Xiaohongshu enables image OCR by default (the engine is chosen globally via `[OCR] engine` / `--ocr-engine`, default `auto` = PaddleOCR > RapidOCR > Tesseract; OCR text is appended below each image).
 - Note URLs are fetched through a server-side rendered fast path first: the saved cookies are sent with a plain requests call, the title/body come from the `.note-content` DOM and the ordered gallery from `og:image` meta tags (about a second, no browser). The Playwright/Obscura browser path only runs when that fast path is unavailable (e.g. profile pages or an SSR miss).
 - When unauthenticated short-link resolution lands on `xiaohongshu.com/login?redirectPath=...` (or the `rednote.com` variant), the encoded target note URL is unwrapped automatically so special-handler matching and fetching use the real note address instead of the login shell.

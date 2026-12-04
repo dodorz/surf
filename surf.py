@@ -17569,6 +17569,101 @@ class OutputHandler:
         return filepath
 
     @staticmethod
+    def _is_complete_html_document(soup):
+        """True when the markup already carries an <html>/<head>/<title>/<body> shell."""
+        html_tag = soup.find("html")
+        if html_tag is None:
+            return False
+        head = html_tag.find("head")
+        if head is None or html_tag.find("body") is None:
+            return False
+        title_tag = head.find("title")
+        return title_tag is not None and bool(title_tag.get_text(" ", strip=True))
+
+    @staticmethod
+    def _ensure_complete_html_document(html_content, title):
+        """Return a complete HTML document (doctype, <head>, <title>, <body>).
+
+        Content extraction deliberately returns only the article markup, and
+        Readability's rescue path wraps that in ``<html><body>`` with no
+        ``<head>`` at all (a bare fragment is possible too).  Such output cannot
+        be dropped into a document as-is: the saved file would have no
+        ``<title>`` even though the source page defines one.  Rebuild the
+        skeleton, keeping whatever head nodes (styles, scripts, meta) survived,
+        and restore the title from the page or from the resolved article title.
+
+        Markup that is already a complete document is returned untouched, so
+        ``-e raw`` keeps the original page byte-for-byte.
+        """
+        soup = BeautifulSoup(html_content or "", "html.parser")
+        if OutputHandler._is_complete_html_document(soup):
+            return html_content
+
+        title_tag = soup.find("title")
+        title_text = ""
+        if title_tag is not None:
+            title_text = " ".join(title_tag.get_text(" ", strip=True).split())
+        if not title_text:
+            title_text = " ".join(str(title or "").split()) or "Untitled"
+
+        html_tag = soup.find("html")
+        if html_tag is None:
+            # Bare fragment: move every node into a fresh document skeleton.
+            html_tag = soup.new_tag("html")
+            html_tag["lang"] = "zh-CN"
+            head = soup.new_tag("head")
+            body = soup.new_tag("body")
+            html_tag.append(head)
+            html_tag.append(body)
+            for node in list(soup.contents):
+                body.append(node.extract())
+            soup.append(html_tag)
+        else:
+            head = html_tag.find("head")
+            body = html_tag.find("body")
+            if head is None:
+                head = soup.new_tag("head")
+                html_tag.insert(0, head)
+            if body is None:
+                body = soup.new_tag("body")
+                # Loose nodes (e.g. ``<html><head>…</head><p>hi</p></html>``)
+                # were parsed as siblings of <head>; adopt them into the body
+                # instead of leaving them outside the document shell.
+                for node in list(html_tag.children):
+                    if node is not head:
+                        body.append(node.extract())
+                html_tag.append(body)
+            if not html_tag.get("lang"):
+                html_tag["lang"] = "zh-CN"
+
+        if title_tag is not None and title_tag.parent is not head:
+            title_tag.extract()
+
+        if not head.find("meta", attrs={"charset": True}):
+            meta = soup.new_tag("meta")
+            meta["charset"] = "utf-8"
+            head.insert(0, meta)
+
+        if not head.find("meta", attrs={"name": "viewport"}):
+            viewport = soup.new_tag("meta")
+            viewport["name"] = "viewport"
+            viewport["content"] = "width=device-width, initial-scale=1.0"
+            head.append(viewport)
+
+        if title_tag is None:
+            title_tag = soup.new_tag("title")
+            title_tag.string = title_text
+            head.append(title_tag)
+        elif not title_tag.get_text(" ", strip=True):
+            title_tag.string = title_text
+            head.append(title_tag)
+
+        output = str(soup)
+        if not output.lstrip().lower().startswith("<!doctype"):
+            output = "<!DOCTYPE html>\n" + output
+        return output
+
+    @staticmethod
     def save_html(title, html_content, config, inline=False, output_path=None, base_url=None, filename_prefix=""):
         """
         Save content as HTML file.
@@ -17591,29 +17686,16 @@ class OutputHandler:
         # Sanitize filename
         safe_title = OutputHandler._safe_filename_title(f"{filename_prefix}{title}", max_len=100)
 
+        # Extraction drops the page's <head>, so the saved document has to
+        # regain a title (and charset) before resources are inlined.
+        if html_content:
+            html_content = OutputHandler._ensure_complete_html_document(html_content, title)
+
         if inline:
             html_content = OutputHandler._inline_resources(html_content)
         elif base_url:
             # Convert relative URLs to absolute for non-inline HTML
             html_content = OutputHandler._convert_urls_to_absolute(html_content, base_url)
-
-        # Wrap content in complete HTML document if needed
-        if (
-            html_content
-            and not html_content.strip().lower().startswith("<!doctype")
-            and not html_content.strip().lower().startswith("<html")
-        ):
-            html_content = f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{title}</title>
-</head>
-<body>
-{html_content}
-</body>
-</html>"""
 
         # Determine filepath
         if output_path == "-":

@@ -269,6 +269,12 @@ uv run surf "https://example.com" -h --html-inline     # self-contained file
 `--html-inline` embeds external CSS/JS so the file works offline on its own (`[Output]
 html_inline` sets the default).
 
+The saved file is always a complete document: extraction keeps only the article markup
+(and sometimes only a bare fragment), so `surf` rebuilds the `<!DOCTYPE>`, `<head>`,
+`<title>` and charset around it, taking the title from the page or from the resolved
+article title. A page that already arrives as a complete document (`-e raw`) is written
+unchanged.
+
 ### PDF
 
 PDFs are rendered from the document's HTML, so a browser is not strictly required. The
