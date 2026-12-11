@@ -437,3 +437,135 @@ def test_pdf_engine_launches_with_configured_browser(tmp_path, monkeypatch):
     assert launched["executable_path"] == str(binary)
     assert launched["headless"] is True
     assert output.read_bytes().startswith(b"%PDF")
+
+
+def test_launch_candidates_headless_system_fallback(monkeypatch):
+    # Without `playwright install chromium`, headless sessions fall back to an
+    # installed browser instead of failing outright.
+    monkeypatch.setattr(surf, "_detect_system_browser_binary", lambda: None)
+    assert surf._playwright_launch_candidates(_BrowserConfig(), system_fallback=True) == [{}]
+    monkeypatch.setattr(surf, "_detect_system_browser_binary", lambda: "/usr/bin/chromium")
+    assert surf._playwright_launch_candidates(_BrowserConfig(), system_fallback=True) == [
+        {},
+        {"executable_path": "/usr/bin/chromium"},
+    ]
+
+
+def test_launch_candidates_headless_match_configured_browser(monkeypatch):
+    monkeypatch.setattr(surf, "_detect_system_browser_binary", lambda: None)
+    assert surf._playwright_launch_candidates(
+        _BrowserConfig(launch_channel="msedge"), system_fallback=True
+    ) == [{"channel": "msedge"}, {}]
+
+
+def test_browser_session_falls_back_to_detected_binary(monkeypatch):
+    monkeypatch.setattr(surf, "_detect_system_browser_binary", lambda: "/usr/bin/chromium")
+    launched = []
+
+    class _Browser:
+        def close(self):
+            pass
+
+    class _Chromium:
+        def launch(self, **kwargs):
+            launched.append(kwargs)
+            if kwargs.get("executable_path"):
+                return _Browser()
+            raise RuntimeError("Executable doesn't exist at /ms-playwright/...")
+
+    class _PW:
+        chromium = _Chromium()
+
+    class _CM:
+        def __enter__(self):
+            return _PW()
+
+        def __exit__(self, *a):
+            return False
+
+    fake_sync_api = types.ModuleType("playwright.sync_api")
+    fake_sync_api.sync_playwright = lambda: _CM()
+    fake_sync_api.TimeoutError = TimeoutError
+    fake_parent = types.ModuleType("playwright")
+    fake_parent.sync_api = fake_sync_api
+    monkeypatch.setitem(sys.modules, "playwright", fake_parent)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+
+    with surf.Fetcher._browser_session(
+        _BrowserConfig(backend="playwright"), "https://example.com", headless=True
+    ):
+        pass
+    assert launched[0] == {"headless": True, "args": []}
+    assert launched[1]["executable_path"] == "/usr/bin/chromium"
+
+
+# --- login state diagnostics -------------------------------------------------
+
+
+def test_report_login_state_warns_without_session_cookie(capsys):
+    assert not surf.AuthHandler.report_login_state(
+        "xiaohongshu", {"cookies": [{"name": "a1", "value": "x"}]}
+    )
+    output = capsys.readouterr().out
+    assert "web_session" in output
+    assert "surf --login xiaohongshu" in output
+
+
+def test_report_login_state_accepts_logged_in_state(capsys):
+    state = {
+        "cookies": [
+            {"name": "a1", "value": "x"},
+            {"name": "web_session", "value": "y"},
+        ],
+        "surf_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/140.0",
+    }
+    assert surf.AuthHandler.report_login_state("xiaohongshu", state)
+    output = capsys.readouterr().out
+    assert "web_session" in output
+    assert "Edge/140.0" in output
+
+
+def test_saved_user_agent_reads_fingerprint(monkeypatch):
+    monkeypatch.setattr(
+        surf.AuthHandler,
+        "load_state",
+        staticmethod(lambda site_name, log_load=True: {"cookies": [], "surf_user_agent": "UA/1"}),
+    )
+    assert surf.AuthHandler.saved_user_agent("xiaohongshu") == "UA/1"
+    monkeypatch.setattr(
+        surf.AuthHandler, "load_state", staticmethod(lambda site_name, log_load=True: None)
+    )
+    assert surf.AuthHandler.saved_user_agent("xiaohongshu") == ""
+
+
+def test_create_context_with_auth_strips_fingerprint_keys(monkeypatch):
+    recorded = {}
+
+    class _Context:
+        pass
+
+    class _Browser:
+        def new_context(self, **kwargs):
+            recorded.update(kwargs)
+            return _Context()
+
+    state = {
+        "cookies": [{"name": "web_session", "value": "v", "domain": ".xiaohongshu.com"}],
+        "origins": [],
+        "surf_user_agent": "UA/2",
+    }
+    monkeypatch.setattr(
+        surf.AuthHandler, "load_state", staticmethod(lambda site_name: state)
+    )
+    context = surf.AuthHandler.create_context_with_auth(
+        _Browser(), "xiaohongshu", viewport={"width": 1280, "height": 800}
+    )
+    assert isinstance(context, _Context)
+    # Playwright may only receive its documented storage_state keys.
+    assert recorded["storage_state"] == {"cookies": state["cookies"], "origins": []}
+    assert recorded["user_agent"] == "UA/2"
+
+
+def test_login_launch_disables_automation_flags():
+    # Xiaohongshu revokes a QR-code login that runs under navigator.webdriver.
+    assert "--disable-blink-features=AutomationControlled" in surf._STEALTH_LAUNCH_ARGS

@@ -104,8 +104,8 @@ chromium_executable =          ; /usr/bin/chromium、/snap/bin/chromium、Brave�
 （`channel = chrome`）→ Edge（`channel = msedge`）→ `PATH`、`/Applications` 或 Windows
 Chrome/Edge 安装目录中的 Chromium/Chrome/Edge 二进制 → 最后才退回 Playwright 自带的
 Chromium。无 Playwright 的 PDF 回退用同一套探测逻辑，所以桌面环境不执行
-`playwright install chromium` 也能用。普通无头抓取仍默认使用自带构建。配置上面任一
-项后可以跳过浏览器下载：
+`playwright install chromium` 也能用。普通无头抓取仍默认使用自带构建，只有自带构建
+根本没装时才退回探测到的系统浏览器。配置上面任一项后可以跳过浏览器下载：
 
 ```bash
 uv sync --extra browser       # 无需再执行 `playwright install chromium`
@@ -490,6 +490,13 @@ uv run surf --clear-auth all
 支持的站点：`xiaohongshu`、`twitter`（别名 `x`）、`reddit`、`zhihu`、`douban`、`ncpssd`。登录态在 Windows 上位于 `%LOCALLAPPDATA%\surf\`，在 Linux/macOS 上位于 `~/.local/cache/surf/`。
 
 `--login` 需要图形会话（X server 或 `xvfb-run`），并且要装 `browser` extra 与 Chromium，见 [Playwright 安装说明](#playwright-安装说明)。在无头 Linux 上它会快速失败而不是尝试打开浏览器——请在桌面机器登录，再用 `--export-auth` / `--import-auth` 迁移登录态。
+
+登录窗口的行为：
+
+- 本机已有 Chrome/Edge/Chromium 时直接驱动它们（见 [复用系统已装的浏览器](#复用系统已装的浏览器)），不再强制下载自带 Chromium。
+- 去掉 Playwright 的自动化标记（`navigator.webdriver`、`--enable-automation`），并保留浏览器原生 User-Agent。风控系统一旦看到自动化客户端会立刻作废新建的会话，表现就是「扫码登录后马上被登出」。手写 UA 本身就是个可被识别的信号，所以 Surf 不再替换 UA。
+- 登录实际使用的 UA 会以 `surf_user_agent` 存进登录态文件，后续抓取以及 `--export-auth` / `--import-auth` 迁移都会继续使用它，保证 Cookie 与指纹成对。
+- 保存后会打印抓到的 Cookie，并在缺少站点会话 Cookie（小红书 `web_session`、知乎 `z_c0` 等）时给出警告——这种登录态抓到的都是未登录页面，所以请等到页面真的显示账号/头像再按回车。
 
 各站点说明：
 

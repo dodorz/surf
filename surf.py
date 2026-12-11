@@ -220,6 +220,27 @@ def _detect_system_browser_binary():
     return None
 
 
+# Chromium flags that keep a browser from advertising itself as automated.
+# Interactive logins use these: Xiaohongshu and Zhihu invalidate the new
+# session as soon as their scripts see navigator.webdriver, which is exactly
+# what "scan the QR code, then get logged out again" looks like.
+_STEALTH_LAUNCH_ARGS = (
+    "--disable-blink-features=AutomationControlled",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-infobars",
+    "--disable-background-timer-throttling",
+    "--disable-popup-blocking",
+)
+
+# Minimal init script for interactive logins: remove the automation marker and
+# leave everything else (plugins, languages, GPU strings) native, because a
+# hand-written fingerprint mismatching the real browser is itself detectable.
+_LOGIN_INIT_SCRIPT = """
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+"""
+
+
 def _describe_launch_candidate(extra):
     """Human-readable label for one Playwright launch attempt."""
     if extra.get("channel"):
@@ -229,13 +250,18 @@ def _describe_launch_candidate(extra):
     return "bundled Playwright Chromium"
 
 
-def _playwright_launch_candidates(config, prefer_system=False):
+def _playwright_launch_candidates(config, prefer_system=False, system_fallback=False):
     """Candidate launch kwargs, most preferred first, bundled Chromium last.
 
     ``prefer_system`` is used by the headed features (interactive login, the
     persistent Twitter profile): they try the configured browser, then the
     installed Chrome and Edge builds, then a detected Chromium binary, and only
     then Playwright's own download.
+
+    ``system_fallback`` is for headless sessions: keep the bundled build first
+    (the documented default) but fall back to an installed Chromium-compatible
+    browser instead of failing when ``playwright install chromium`` was never
+    run.
     """
     candidates = []
     configured = _playwright_launch_kwargs(config)
@@ -252,17 +278,26 @@ def _playwright_launch_candidates(config, prefer_system=False):
             candidates.append({"executable_path": detected})
 
     candidates.append({})
+
+    if system_fallback and not prefer_system:
+        detected = _detect_system_browser_binary()
+        if detected and {"executable_path": detected} not in candidates:
+            candidates.append({"executable_path": detected})
     return candidates
 
 
-def _launch_with_browser_fallback(launcher, config, *, feature, prefer_system=False, **kwargs):
+def _launch_with_browser_fallback(
+    launcher, config, *, feature, prefer_system=False, system_fallback=False, **kwargs
+):
     """Call ``launcher`` with the most preferred browser first, bundled last.
 
     Headed features keep preferring an installed browser, but honour an explicit
     ``[Browser]`` selection and always fall back to the bundled Chromium so a
     missing system build stays non-fatal.
     """
-    attempts = _playwright_launch_candidates(config, prefer_system=prefer_system)
+    attempts = _playwright_launch_candidates(
+        config, prefer_system=prefer_system, system_fallback=system_fallback
+    )
     errors = []
     for index, extra in enumerate(attempts):
         try:
@@ -6814,18 +6849,15 @@ class Fetcher:
 
         with sync_playwright() as p:
             kwargs = {"headless": headless, "args": list(launch_args or [])}
-            kwargs.update(_playwright_launch_kwargs(config))
             if use_proxy and pw_proxy:
                 kwargs["proxy"] = pw_proxy
-            try:
-                browser = p.chromium.launch(**kwargs)
-            except Exception as exc:
-                hint = _playwright_launch_error_hint(
-                    exc, "special-site page automation"
-                )
-                if hint:
-                    raise RuntimeError(f"Chromium launch failed: {hint}") from exc
-                raise
+            browser = _launch_with_browser_fallback(
+                p.chromium.launch,
+                config,
+                feature="special-site page automation",
+                system_fallback=True,
+                **kwargs,
+            )
             try:
                 yield browser
             finally:
@@ -6965,17 +6997,16 @@ class Fetcher:
                     if resolver_rules:
                         launch_args["args"].append(f"--host-resolver-rules={resolver_rules}")
                         logger.info("Playwright Host Resolver Rules: %s", resolver_rules)
-                launch_args.update(_playwright_launch_kwargs(config))
                 if pw_proxy:
                     launch_args["proxy"] = pw_proxy
 
-                try:
-                    browser = p.chromium.launch(**launch_args)
-                except Exception as exc:
-                    hint = _playwright_launch_error_hint(exc, "dynamic page rendering")
-                    if hint:
-                        raise RuntimeError(f"Chromium launch failed: {hint}") from exc
-                    raise
+                browser = _launch_with_browser_fallback(
+                    p.chromium.launch,
+                    config,
+                    feature="dynamic page rendering",
+                    system_fallback=True,
+                    **launch_args,
+                )
 
                 # Attach persisted auth state for sites with saved login sessions.
                 auth_site_name = None
@@ -8523,7 +8554,7 @@ class Fetcher:
         return title, content, image_urls
 
     @staticmethod
-    def _fetch_xiaohongshu_ssr(url, cookies, proxies=None, timeout=30):
+    def _fetch_xiaohongshu_ssr(url, cookies, proxies=None, timeout=30, user_agent=None):
         """
         Fetch a Xiaohongshu note through server-side rendered HTML with saved cookies
         (no browser). This is the fast path for note URLs.
@@ -8536,7 +8567,7 @@ class Fetcher:
             be tried.
         """
         headers = {
-            "User-Agent": (
+            "User-Agent": user_agent or (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
             ),
@@ -8678,6 +8709,9 @@ class Fetcher:
             return None
 
         cookies = {c.get("name"): c.get("value") for c in state.get("cookies", []) if c.get("name")}
+        # Reuse the user agent captured during `--login` so the request fingerprint
+        # matches the one Xiaohongshu saw when the session was created.
+        login_user_agent = str(state.get("surf_user_agent") or "").strip()
 
         # Short links must be resolved with the saved session: anonymous hits now
         # bounce to shard.xiaohongshu.com / the rednote login wall and lose the note.
@@ -8697,7 +8731,7 @@ class Fetcher:
                 if candidate != url:
                     logger.info("Xiaohongshu: trying the primary host: %s", candidate[:120])
                 ssr_html, reason = Fetcher._fetch_xiaohongshu_ssr(
-                    candidate, cookies, proxies=req_proxies
+                    candidate, cookies, proxies=req_proxies, user_agent=login_user_agent or None
                 )
                 if ssr_html:
                     logger.info("Xiaohongshu note fetched via SSR fast path (no browser)")
@@ -8711,15 +8745,19 @@ class Fetcher:
             )
 
         with Fetcher._browser_session(
-            config, url, proxy_mode_override, custom_proxy_override
+            config, url, proxy_mode_override, custom_proxy_override,
+            launch_args=list(_STEALTH_LAUNCH_ARGS),
         ) as browser:
             # Try to use saved auth state
+            context_options = {"viewport": {"width": 1280, "height": 800}}
+            if login_user_agent:
+                context_options["user_agent"] = login_user_agent
             context = AuthHandler.create_context_with_auth(
                 browser,
                 "xiaohongshu",
-                viewport={"width": 1280, "height": 800},
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                **context_options,
             )
+            context.add_init_script(_LOGIN_INIT_SCRIPT)
             page = context.new_page()
 
             try:
@@ -9198,11 +9236,16 @@ class Fetcher:
                 "headless": True,
                 "args": ["--disable-blink-features=AutomationControlled"],
             }
-            launch_args.update(_playwright_launch_kwargs(config))
             if pw_proxy:
                 launch_args["proxy"] = pw_proxy
 
-            browser = p.chromium.launch(**launch_args)
+            browser = _launch_with_browser_fallback(
+                p.chromium.launch,
+                config,
+                feature="the NCPSSD full-text PDF download",
+                system_fallback=True,
+                **launch_args,
+            )
             context = AuthHandler.create_context_with_auth(
                 browser,
                 "ncpssd",
@@ -16838,8 +16881,12 @@ class OutputHandler:
 
             with sync_playwright() as p:
                 try:
-                    browser = p.chromium.launch(
-                        headless=True, **_playwright_launch_kwargs(config)
+                    browser = _launch_with_browser_fallback(
+                        p.chromium.launch,
+                        config,
+                        feature="the Playwright PDF engine",
+                        system_fallback=True,
+                        headless=True,
                     )
                 except Exception as exc:
                     hint = _playwright_launch_error_hint(exc, "the Playwright PDF engine")
@@ -18234,6 +18281,52 @@ class AuthHandler:
         except Exception as e:
             logger.error(f"Failed to save auth state for {normalized_site_name}: {e}")
 
+    # Cookies that only exist after a real login. When one of them is missing
+    # from the saved state the login did not stick, which is what anti-bot
+    # systems do when they detect an automation client (Xiaohongshu drops the
+    # session right after the QR scan).
+    LOGIN_SESSION_COOKIES = {
+        "xiaohongshu": ("web_session",),
+        "zhihu": ("z_c0",),
+        "reddit": ("reddit_session",),
+        "douban": ("dbcl2",),
+        "twitter": ("auth_token",),
+        "ncpssd": (),
+    }
+
+    @staticmethod
+    def report_login_state(site_name, state):
+        """Print the saved cookie set and warn when the session cookie is missing."""
+        cookies = [c for c in (state or {}).get("cookies", []) if c.get("name")]
+        names = sorted({c["name"] for c in cookies})
+        expected = AuthHandler.LOGIN_SESSION_COOKIES.get(site_name, ())
+        missing = [name for name in expected if name not in names]
+        if missing:
+            print(
+                f"Warning: the saved {site_name} state has no session cookie "
+                f"({', '.join(missing)}), so the fetch will run logged out. Wait until the "
+                "browser window really shows your account, then run "
+                f"`surf --login {site_name}` again."
+            )
+            return False
+        if names:
+            print(f"Saved {len(cookies)} cookies for {site_name}: {', '.join(names)}")
+        user_agent = str((state or {}).get("surf_user_agent") or "").strip()
+        if user_agent:
+            print(f"Saved browser fingerprint: {user_agent[:80]}")
+        return True
+
+    @staticmethod
+    def saved_user_agent(site_name):
+        """Return the user agent recorded at login time, or an empty string.
+
+        Sending the same user agent the login used keeps the cookie/session
+        fingerprint consistent, which Xiaohongshu checks when it decides whether
+        to keep an authenticated session alive.
+        """
+        state = AuthHandler.load_state(site_name, log_load=False)
+        return str((state or {}).get("surf_user_agent") or "").strip()
+
     @staticmethod
     def export_state(site_name, export_path):
         """Export a saved auth state JSON to a user-specified path."""
@@ -18506,7 +18599,9 @@ print(json.dumps(cookies, ensure_ascii=False))
         print("A browser window will open. Please:")
         print(f"1. Log in to {normalized_site_name} manually")
         print("2. Complete any CAPTCHA or verification if needed")
-        print("3. Once logged in, press Enter in this terminal to save the session")
+        print("3. Wait until the site actually shows your account/avatar — a scanned QR")
+        print("   code that still displays the login wall is not a finished login")
+        print("4. Press Enter in this terminal to save the session")
         print(f"{'=' * 60}\n")
 
         if normalized_site_name == "twitter":
@@ -18556,7 +18651,13 @@ print(json.dumps(cookies, ensure_ascii=False))
                     **persistent_args,
                 )
             else:
-                launch_args = {"headless": False}
+                launch_args = {
+                    "headless": False,
+                    # Remove the automation markers anti-bot scripts look for; a
+                    # scanned QR login is revoked immediately otherwise.
+                    "args": list(_STEALTH_LAUNCH_ARGS),
+                    "ignore_default_args": ["--enable-automation"],
+                }
                 if pw_proxy:
                     launch_args["proxy"] = pw_proxy
                 browser = _launch_with_browser_fallback(
@@ -18570,10 +18671,15 @@ print(json.dumps(cookies, ensure_ascii=False))
                 if normalized_site_name == "zhihu":
                     context = Fetcher._create_stealth_context(browser, login_url)
                 else:
-                    context = browser.new_context(
-                        viewport={"width": 1280, "height": 800},
-                        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                    )
+                    # Keep the browser's real fingerprint (UA, client hints,
+                    # plugins): a hardcoded Chrome UA on an Edge window is a
+                    # mismatch anti-bot systems flag. Locale is the only
+                    # override that helps the mainland sites.
+                    context_options = {"viewport": {"width": 1280, "height": 800}}
+                    if normalized_site_name in {"xiaohongshu", "douban", "ncpssd"}:
+                        context_options["locale"] = "zh-CN"
+                    context = browser.new_context(**context_options)
+                    context.add_init_script(_LOGIN_INIT_SCRIPT)
 
             page = context.pages[0] if context.pages else context.new_page()
 
@@ -18582,20 +18688,32 @@ print(json.dumps(cookies, ensure_ascii=False))
                 print(f"Browser opened. Please log in to {normalized_site_name}...")
                 input("Press Enter after you have logged in...")
 
-                # Save the state
+                # Save the state together with the fingerprint the login used,
+                # so later fetches present the same UA instead of a hardcoded one.
+                state = None
+                login_user_agent = ""
+                try:
+                    login_user_agent = page.evaluate("() => navigator.userAgent") or ""
+                except Exception as ua_error:
+                    logger.debug(f"Unable to read the login user agent: {ua_error}")
+
                 if normalized_site_name == "twitter" and profile_dir:
                     # For persistent Twitter context, the profile itself is primary session storage.
                     # Attempt to export storage_state for compatibility; tolerate target-closed cases.
                     try:
                         state = context.storage_state()
-                        AuthHandler.save_state(normalized_site_name, state)
                     except Exception as state_error:
                         logger.warning(
                             f"Unable to export twitter storage_state, will rely on persistent profile: {state_error}"
                         )
                 else:
                     state = context.storage_state()
+
+                if state is not None:
+                    if login_user_agent:
+                        state["surf_user_agent"] = login_user_agent
                     AuthHandler.save_state(normalized_site_name, state)
+                AuthHandler.report_login_state(normalized_site_name, state)
                 print(f"Login state saved for {normalized_site_name}")
                 return True
 
@@ -18631,8 +18749,14 @@ print(json.dumps(cookies, ensure_ascii=False))
         """
         state = AuthHandler.load_state(site_name)
         if state:
+            # Only cookies/origins are Playwright's storage_state contract; the
+            # extra fingerprint keys Surf records are handled here.
+            storage_state = {key: state[key] for key in ("cookies", "origins") if key in state}
+            saved_user_agent = str(state.get("surf_user_agent") or "").strip()
+            if saved_user_agent and "user_agent" not in context_options:
+                context_options["user_agent"] = saved_user_agent
             logger.info(f"Using saved auth state for {site_name}")
-            return browser.new_context(storage_state=state, **context_options)
+            return browser.new_context(storage_state=storage_state, **context_options)
         else:
             logger.info(f"No saved auth state for {site_name}")
             return browser.new_context(**context_options)

@@ -123,7 +123,8 @@ Chromium binary detected on `PATH`, under `/Applications`, or in the Windows Chr
 install locations, and only then Playwright's bundled Chromium. The Playwright-free PDF
 fallback uses the same detection, so a desktop install works without
 `playwright install chromium`. Plain headless fetches still default to the bundled
-build. With either setting above you can skip the browser download:
+build and only fall back to a detected system browser when that build was never installed.
+With either setting above you can skip the browser download:
 
 ```bash
 uv sync --extra browser       # no `playwright install chromium` step needed
@@ -667,6 +668,23 @@ Supported sites: `xiaohongshu`, `twitter` (alias `x`), `reddit`, `zhihu`, `douba
 Chromium installed — see [Playwright setup](#playwright-setup). On headless Linux it fails
 fast instead of trying to open a browser: log in on a desktop machine and move the state
 with `--export-auth` / `--import-auth`.
+
+How the login window behaves:
+
+- It drives an installed Chrome/Edge/Chromium when one exists (see
+  [Reusing an installed browser](#reusing-an-installed-browser)) instead of forcing a download.
+- It removes Playwright's automation markers (`navigator.webdriver`, `--enable-automation`)
+  and keeps the browser's native user agent. Anti-bot systems revoke a freshly created
+  session when they see an automation client, which typically looks like "scan the QR code,
+  log in, and get logged out again". A hand-written user agent is itself a signal, so Surf
+  no longer substitutes one.
+- The user agent the login actually used is stored in the state file as `surf_user_agent`
+  and reused by later fetches and by `--export-auth` / `--import-auth` transfers, keeping the
+  cookie/fingerprint pair consistent.
+- After saving it prints the captured cookies and warns when the site's session cookie is
+  missing (`web_session` for Xiaohongshu, `z_c0` for Zhihu, ...). Such a state would only
+  fetch logged-out pages, so log in until the account/avatar is visible before pressing
+  Enter.
 
 Notes per site:
 

@@ -597,3 +597,20 @@ def test_english_relative_stamps_are_understood():
     assert parse("2w ago", now=now) == datetime(2026, 10, 26, 0, 0, 0)
     assert parse("3h ago", now=now) == datetime(2026, 11, 9, 9, 0, 0)
     assert parse("yesterday", now=now) == datetime(2026, 11, 8, 0, 0, 0)
+
+
+def test_ssr_fast_path_uses_saved_user_agent(monkeypatch):
+    note_url = "https://www.xiaohongshu.com/explore/abc?xsec_token=x="
+    captured = {}
+
+    def _fake_get(url, headers=None, **kwargs):
+        captured["user_agent"] = headers["User-Agent"]
+        return _FakeResponse(note_url, 200, _SSR_HTML)
+
+    monkeypatch.setattr(surf, "_requests_get_interruptibly", _fake_get)
+
+    html, fatal = Fetcher._fetch_xiaohongshu_ssr(
+        note_url, {}, user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/140.0"
+    )
+    assert html is not None and fatal is None
+    assert captured["user_agent"].endswith("Edge/140.0")
