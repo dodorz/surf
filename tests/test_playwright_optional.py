@@ -243,3 +243,164 @@ def test_install_hint_mentions_only_chromium():
     assert "playwright install chromium" in message
     # Surf never launches Firefox/WebKit, so they must not be advertised.
     assert "Firefox and WebKit are not needed" in message
+
+
+# --- reusing an already installed Chromium/Chrome/Edge ----------------------
+
+
+@pytest.fixture(autouse=True)
+def _clear_browser_env(monkeypatch):
+    for name in ("SURF_CHROMIUM_EXECUTABLE", "SURF_CHROME_EXECUTABLE", "SURF_BROWSER_CHANNEL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+class _BrowserConfig:
+    """Config double that exposes arbitrary ``[Browser]`` keys."""
+
+    def __init__(self, **browser):
+        self._browser = browser
+
+    def has_section(self, name):
+        return name == "Browser"
+
+    def get(self, section, key, fallback=None):
+        if section == "Browser" and key in self._browser:
+            return self._browser[key]
+        return fallback
+
+
+def test_launch_kwargs_default_to_bundled_chromium():
+    assert surf._playwright_launch_kwargs(_BrowserConfig()) == {}
+
+
+def test_launch_kwargs_use_configured_channel():
+    assert surf._playwright_launch_kwargs(_BrowserConfig(launch_channel="msedge")) == {
+        "channel": "msedge"
+    }
+
+
+def test_launch_kwargs_channel_from_environment(monkeypatch):
+    monkeypatch.setenv("SURF_BROWSER_CHANNEL", "chrome-beta")
+    assert surf._playwright_launch_kwargs(_BrowserConfig()) == {"channel": "chrome-beta"}
+
+
+def test_launch_kwargs_prefer_system_chrome():
+    assert surf._playwright_launch_kwargs(_BrowserConfig(), prefer_channel="chrome") == {
+        "channel": "chrome"
+    }
+
+
+def test_launch_kwargs_executable_wins_over_channel(tmp_path):
+    binary = tmp_path / "chromium"
+    binary.write_text("")
+    config = _BrowserConfig(launch_channel="chrome", chromium_executable=str(binary))
+    assert surf._playwright_launch_kwargs(config) == {"executable_path": str(binary)}
+
+
+def test_launch_kwargs_reuse_chrome_executable(tmp_path):
+    # One [Browser] chrome_executable setting serves both PDF paths.
+    binary = tmp_path / "chrome"
+    binary.write_text("")
+    assert surf._playwright_launch_kwargs(_BrowserConfig(chrome_executable=str(binary))) == {
+        "executable_path": str(binary)
+    }
+
+
+def test_launch_kwargs_executable_from_environment(tmp_path, monkeypatch):
+    binary = tmp_path / "chromium"
+    binary.write_text("")
+    monkeypatch.setenv("SURF_CHROMIUM_EXECUTABLE", str(binary))
+    assert surf._playwright_launch_kwargs(_BrowserConfig()) == {"executable_path": str(binary)}
+
+
+def test_launch_kwargs_missing_executable_falls_back_to_bundled():
+    assert surf._playwright_launch_kwargs(_BrowserConfig(chromium_executable="/nope/chromium")) == {}
+
+
+def test_launch_candidates_order():
+    assert surf._playwright_launch_candidates(_BrowserConfig(), prefer_channel="chrome") == [
+        {"channel": "chrome"},
+        {},
+    ]
+    assert surf._playwright_launch_candidates(_BrowserConfig(launch_channel="msedge"), prefer_channel="chrome") == [
+        {"channel": "msedge"},
+        {"channel": "chrome"},
+        {},
+    ]
+
+
+def test_launch_with_browser_fallback_retries_bundled():
+    calls = []
+
+    def _launch(**kwargs):
+        calls.append(kwargs)
+        if "channel" in kwargs:
+            raise RuntimeError("Chrome channel unavailable")
+        return "browser"
+
+    assert surf._launch_with_browser_fallback(
+        _launch, _BrowserConfig(), feature="test", prefer_channel="chrome", headless=True
+    ) == "browser"
+    assert calls == [{"headless": True, "channel": "chrome"}, {"headless": True}]
+
+
+def test_launch_with_browser_fallback_reports_hint():
+    def _launch(**kwargs):
+        raise RuntimeError("Executable doesn't exist at /missing/chromium")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        surf._launch_with_browser_fallback(_launch, _BrowserConfig(), feature="dynamic page rendering")
+    message = str(excinfo.value)
+    assert "playwright install chromium" in message
+    assert "chromium_executable" in message
+
+
+def test_pdf_engine_launches_with_configured_browser(tmp_path, monkeypatch):
+    binary = tmp_path / "chromium"
+    binary.write_text("")
+    launched = {}
+
+    class _Page:
+        def set_content(self, html):
+            launched["html"] = html
+
+        def pdf(self, path, format):
+            pathlib.Path(path).write_bytes(b"%PDF-1.4 fake")
+
+    class _Browser:
+        def new_page(self):
+            return _Page()
+
+        def close(self):
+            launched["closed"] = True
+
+    class _Chromium:
+        def launch(self, **kwargs):
+            launched.update(kwargs)
+            return _Browser()
+
+    class _Playwright:
+        chromium = _Chromium()
+
+    class _CM:
+        def __enter__(self):
+            return _Playwright()
+
+        def __exit__(self, *a):
+            return False
+
+    fake_sync_api = types.ModuleType("playwright.sync_api")
+    fake_sync_api.sync_playwright = lambda: _CM()
+    fake_sync_api.TimeoutError = TimeoutError
+    fake_parent = types.ModuleType("playwright")
+    fake_parent.sync_api = fake_sync_api
+    monkeypatch.setitem(sys.modules, "playwright", fake_parent)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+
+    output = tmp_path / "out.pdf"
+    assert OutputHandler._generate_with_playwright(
+        "<html></html>", str(output), _BrowserConfig(chromium_executable=str(binary))
+    )
+    assert launched["executable_path"] == str(binary)
+    assert launched["headless"] is True
+    assert output.read_bytes().startswith(b"%PDF")

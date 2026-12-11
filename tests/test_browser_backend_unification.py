@@ -17,15 +17,19 @@ from surf import Fetcher
 
 
 class _FakeConfig:
-    def __init__(self, backend="obscura"):
+    def __init__(self, backend="obscura", **browser):
         self._backend = backend
+        self._browser = browser
 
     def has_section(self, name):
         return name == "Browser"
 
     def get(self, section, key, fallback=None):
-        if section == "Browser" and key == "backend":
-            return self._backend
+        if section == "Browser":
+            if key == "backend":
+                return self._backend
+            if key in self._browser:
+                return self._browser[key]
         return fallback
 
 
@@ -110,17 +114,11 @@ def test_build_obscura_backend_force_stealth():
     assert Fetcher._build_obscura_backend(config, force_stealth=True).stealth is True
 
 
-def test_browser_session_headed_uses_playwright(monkeypatch):
-    # A headed session must never use the headless-only Obscura backend.
-    monkeypatch.setattr(
-        Fetcher,
-        "_build_obscura_backend",
-        staticmethod(lambda config, **kwargs: (_ for _ in ()).throw(AssertionError("obscura used for headed"))),
-    )
+def _install_fake_playwright(monkeypatch, launched):
+    """Register a fake ``playwright`` package that records ``launch`` kwargs."""
     fake_sync_api = types.ModuleType("playwright.sync_api")
     fake_parent_api = types.ModuleType("playwright")
     fake_parent_api.sync_api = fake_sync_api
-    launched = {}
 
     class _Browser:
         def close(self):
@@ -128,7 +126,7 @@ def test_browser_session_headed_uses_playwright(monkeypatch):
 
     class _Chromium:
         def launch(self, **kwargs):
-            launched["headless"] = kwargs.get("headless")
+            launched.update(kwargs)
             return _Browser()
 
     class _PW:
@@ -148,9 +146,34 @@ def test_browser_session_headed_uses_playwright(monkeypatch):
     monkeypatch.setitem(sys.modules, "playwright", fake_parent_api)
     monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
 
+
+def test_browser_session_headed_uses_playwright(monkeypatch):
+    # A headed session must never use the headless-only Obscura backend.
+    monkeypatch.setattr(
+        Fetcher,
+        "_build_obscura_backend",
+        staticmethod(lambda config, **kwargs: (_ for _ in ()).throw(AssertionError("obscura used for headed"))),
+    )
+    launched = {}
+    _install_fake_playwright(monkeypatch, launched)
+
     with Fetcher._browser_session(_FakeConfig(), "https://example.com", headless=False):
         pass
     assert launched["headless"] is False
+    assert launched["closed"] is True
+
+
+def test_browser_session_uses_configured_launch_channel(monkeypatch):
+    # [Browser] launch_channel reuses a system Chrome/Edge instead of the
+    # bundled Playwright Chromium.
+    launched = {}
+    _install_fake_playwright(monkeypatch, launched)
+
+    with Fetcher._browser_session(
+        _FakeConfig(launch_channel="chrome"), "https://example.com", headless=False
+    ):
+        pass
+    assert launched["channel"] == "chrome"
     assert launched["closed"] is True
 
 

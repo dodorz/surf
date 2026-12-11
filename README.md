@@ -100,6 +100,35 @@ When a launch does fail, Surf prints the cause in one line rather than Playwrigh
 banner, so you can tell "Chromium not downloaded", "system libraries missing" and "no X
 server" apart.
 
+#### Reusing an installed browser
+
+A desktop machine that already ships a Chromium-compatible browser does not need
+Playwright's bundled Chromium. Point Playwright at the installed one in `[Browser]`:
+
+```ini
+launch_channel = chrome        ; chrome, chrome-beta, chrome-dev, chrome-canary,
+                               ; msedge, msedge-beta, msedge-dev, msedge-canary
+chromium_executable =          ; /usr/bin/chromium, /snap/bin/chromium, Brave, Vivaldi, ...
+```
+
+`chromium_executable` wins and is passed to Playwright as `executable_path`;
+`launch_channel` becomes `channel`. Environment overrides: `SURF_CHROMIUM_EXECUTABLE`
+and `SURF_BROWSER_CHANNEL`. `[Browser] chrome_executable` / `SURF_CHROME_EXECUTABLE`
+(the Playwright-free PDF fallback setting) is reused for Playwright launches when
+`chromium_executable` is empty, so one path can serve both.
+
+Interactive login, the persistent Twitter profile and the PDF fallback engine already
+prefer `channel = chrome` and silently fall back to the bundled Chromium, which covers
+most desktops. With either setting above you can skip the browser download:
+
+```bash
+uv sync --extra browser       # no `playwright install chromium` step needed
+```
+
+Keep in mind that a system browser's version must be new enough for the Playwright
+release you installed — a much older Chromium can reject the CDP commands Playwright
+sends.
+
 `curl_cffi` (browser TLS fingerprints) is part of the core dependencies: Cloudflare/DataDome
 blocks and the archive.today paywall lookup both depend on it. The `curlcffi` extra is kept
 only for older installs.
@@ -877,7 +906,9 @@ obscura_endpoint = http://127.0.0.1:9222
 obscura_fetch = auto                ; auto, native, playwright
 obscura_stealth = false
 obscura_navigation_timeout = 60
-chrome_executable =                 ; for the Playwright-free PDF fallback
+launch_channel =                    ; chrome, chrome-beta, msedge, ... (bundled when empty)
+chromium_executable =               ; system Chromium path (Snap/Flatpak, Brave, ...)
+chrome_executable =                 ; for the Playwright-free PDF fallback (and Playwright)
 curlcffi_mode = auto                ; false, true, auto
 
 [OCR]

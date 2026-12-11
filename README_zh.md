@@ -83,6 +83,34 @@ uv run playwright install --with-deps chromium
 真正启动失败时，Surf 会用一行说明原因，而不是甩出 Playwright 的框线横幅，因此
 「Chromium 没下载」「系统库缺失」「没有 X server」三种情况可以区分开。
 
+#### 复用系统已装的浏览器
+
+桌面机器上通常已经装好了 Chromium 系浏览器，这时完全不需要 Playwright 自带的
+Chromium，在 `[Browser]` 里指过去即可：
+
+```ini
+launch_channel = chrome        ; chrome、chrome-beta、chrome-dev、chrome-canary、
+                               ; msedge、msedge-beta、msedge-dev、msedge-canary
+chromium_executable =          ; /usr/bin/chromium、/snap/bin/chromium、Brave、Vivaldi 等
+```
+
+`chromium_executable` 优先级更高，会作为 `executable_path` 传给 Playwright；
+`launch_channel` 则作为 `channel`。环境变量覆盖：`SURF_CHROMIUM_EXECUTABLE`、
+`SURF_BROWSER_CHANNEL`。`[Browser] chrome_executable` /
+`SURF_CHROME_EXECUTABLE`（原本给无 Playwright 的 PDF 回退用）在
+`chromium_executable` 为空时也会用于 Playwright，因此一个路径就能同时服务两边。
+
+交互式登录、Twitter 持久化 profile 和 PDF 回退引擎本来就优先用
+`channel = chrome`，失败再退回 Playwright 自带 Chromium，所以多数桌面环境开箱即用。
+配置上面任一项后可以跳过浏览器下载：
+
+```bash
+uv sync --extra browser       # 无需再执行 `playwright install chromium`
+```
+
+注意：系统浏览器版本要能配合你装的 Playwright 版本，过旧的 Chromium 可能不支持
+Playwright 发送的 CDP 命令。
+
 `curl_cffi`（模拟浏览器 TLS 指纹）现在属于核心依赖：Cloudflare/DataDome 拦截与 archive.today 付费墙快照查询都依赖它。`curlcffi` extra 仅为兼容旧安装保留。
 
 Surf 默认的无头后端是 **Obscura**，它是一个独立二进制。请从
@@ -642,7 +670,9 @@ obscura_endpoint = http://127.0.0.1:9222
 obscura_fetch = auto                ; auto, native, playwright
 obscura_stealth = false
 obscura_navigation_timeout = 60
-chrome_executable =                 ; 无 Playwright 时的 PDF 回退
+launch_channel =                    ; chrome、chrome-beta、msedge 等（空 = 自带 Chromium）
+chromium_executable =               ; 系统 Chromium 路径（Snap/Flatpak、Brave 等）
+chrome_executable =                 ; 无 Playwright 的 PDF 回退（同时供 Playwright 使用）
 curlcffi_mode = auto                ; false, true, auto
 
 [OCR]

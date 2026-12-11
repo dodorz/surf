@@ -175,9 +175,20 @@ obscura_startup_timeout = 15
 ; Upper bound (seconds) for a single page navigation through Obscura.
 ; Keep it below the gunicorn worker timeout (recommended: --timeout 120).
 obscura_navigation_timeout = 60
-; Chrome/Chromium binary used by the Playwright-free PDF fallback.
-; Leave empty to auto-detect (google-chrome, chromium, Edge, ...); the
-; SURF_CHROME_EXECUTABLE environment variable takes precedence.
+; Which browser Playwright drives. Both empty = Playwright's own bundled
+; Chromium (`playwright install chromium`). A desktop that already has a
+; Chromium-compatible browser can skip that download entirely.
+; Playwright channel for a brand build: chrome, chrome-beta, chrome-dev,
+; chrome-canary, msedge, msedge-beta, msedge-dev, msedge-canary
+; (env override: SURF_BROWSER_CHANNEL)
+launch_channel =
+; Path to a Chromium-compatible binary (Snap/Flatpak Chromium, Brave, Vivaldi,
+; ...) passed to Playwright as executable_path. Wins over launch_channel.
+; (env override: SURF_CHROMIUM_EXECUTABLE)
+chromium_executable =
+; Chrome/Chromium binary used by the Playwright-free PDF fallback, and by
+; Playwright too when chromium_executable is empty. Leave empty to auto-detect
+; (google-chrome, chromium, Edge, ...); SURF_CHROME_EXECUTABLE takes precedence.
 chrome_executable =
 ; Use curl-cffi TLS fingerprint impersonation to bypass Cloudflare challenges
 ; Requires: uv sync --extra curlcffi

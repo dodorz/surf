@@ -93,7 +93,9 @@ def _playwright_launch_error_hint(error, feature):
     if "executable doesn't exist" in lowered:
         return (
             "the Chromium build for Playwright is missing: run "
-            f"`uv run playwright install chromium` ({feature})."
+            "`uv run playwright install chromium`, or point Surf at an already "
+            "installed browser with [Browser] chromium_executable or "
+            f"launch_channel ({feature})."
         )
     if "libgtk-3" in lowered or "libgdk-3" in lowered or "missing dependencies" in lowered:
         return (
@@ -107,6 +109,102 @@ def _playwright_launch_error_hint(error, feature):
             f"desktop session, or run under `xvfb-run` ({feature})."
         )
     return None
+
+
+def _browser_option(config, key, fallback=""):
+    """Read a string from the ``[Browser]`` section, tolerating fake configs."""
+    has_section = getattr(config, "has_section", lambda _name: False)
+    if has_section("Browser"):
+        value = config.get("Browser", key, fallback=fallback)
+        return (value or fallback or "").strip()
+    return (fallback or "").strip()
+
+
+def _resolve_browser_binary(config):
+    """Return the Chromium executable Playwright should drive, or None.
+
+    ``chromium_executable`` / ``SURF_CHROMIUM_EXECUTABLE`` wins, then the
+    ``chrome_executable`` / ``SURF_CHROME_EXECUTABLE`` setting so a single
+    binary serves both the Playwright launches and the Playwright-free PDF
+    fallback.
+    """
+    candidates = (
+        os.environ.get("SURF_CHROMIUM_EXECUTABLE", "").strip(),
+        _browser_option(config, "chromium_executable"),
+        os.environ.get("SURF_CHROME_EXECUTABLE", "").strip(),
+        _browser_option(config, "chrome_executable"),
+    )
+    for candidate in candidates:
+        if not candidate:
+            continue
+        resolved = resolve_user_path(candidate)
+        if os.path.isfile(resolved):
+            return resolved
+        found = shutil.which(resolved)
+        if found:
+            return found
+        logger.warning("Configured Chromium executable not found: %s", candidate)
+    return None
+
+
+def _playwright_launch_kwargs(config, prefer_channel=None):
+    """Return launch kwargs that pick which browser binary Playwright drives.
+
+    ``[Browser] chromium_executable`` (env ``SURF_CHROMIUM_EXECUTABLE``) becomes
+    ``executable_path`` and takes precedence. Otherwise ``[Browser]
+    launch_channel`` (env ``SURF_BROWSER_CHANNEL``) selects an installed brand
+    build such as ``chrome`` or ``msedge``. When nothing is configured the
+    bundled Playwright Chromium is used, unless ``prefer_channel`` asks for a
+    system build first.
+    """
+    binary = _resolve_browser_binary(config)
+    if binary:
+        return {"executable_path": binary}
+    channel = os.environ.get("SURF_BROWSER_CHANNEL", "").strip() or _browser_option(
+        config, "launch_channel"
+    )
+    if channel:
+        return {"channel": channel}
+    if prefer_channel:
+        return {"channel": prefer_channel}
+    return {}
+
+
+def _playwright_launch_candidates(config, prefer_channel=None):
+    """Candidate launch kwargs, most preferred first, bundled Chromium last."""
+    candidates = []
+    configured = _playwright_launch_kwargs(config)
+    if configured:
+        candidates.append(configured)
+    if prefer_channel and {"channel": prefer_channel} not in candidates:
+        candidates.append({"channel": prefer_channel})
+    candidates.append({})
+    return candidates
+
+
+def _launch_with_browser_fallback(launcher, config, *, feature, prefer_channel=None, **kwargs):
+    """Call ``launcher`` with the configured browser first, bundled Chromium last.
+
+    Features that used to hardcode ``channel="chrome"`` (interactive login and
+    the persistent Twitter profile) keep preferring a system Chrome build, but
+    honour an explicit ``[Browser]`` selection and always fall back to the
+    bundled Chromium so a missing system build stays non-fatal.
+    """
+    last_error = None
+    attempts = _playwright_launch_candidates(config, prefer_channel=prefer_channel)
+    for index, extra in enumerate(attempts):
+        try:
+            return launcher(**kwargs, **extra)
+        except Exception as exc:  # Playwright raises one Error type for all failures
+            last_error = exc
+            if index + 1 < len(attempts):
+                logger.info(
+                    "Browser launch with %s failed (%s); trying the next candidate",
+                    extra or "bundled Chromium",
+                    exc,
+                )
+    hint = _playwright_launch_error_hint(last_error, feature)
+    raise RuntimeError(f"Chromium launch failed: {hint or last_error}") from last_error
 
 
 def _require_playwright(feature):
@@ -6632,6 +6730,7 @@ class Fetcher:
 
         with sync_playwright() as p:
             kwargs = {"headless": headless, "args": list(launch_args or [])}
+            kwargs.update(_playwright_launch_kwargs(config))
             if use_proxy and pw_proxy:
                 kwargs["proxy"] = pw_proxy
             try:
@@ -6746,13 +6845,14 @@ class Fetcher:
                 persistent_args = {"headless": True}
                 if pw_proxy:
                     persistent_args["proxy"] = pw_proxy
-                try:
-                    profile_context = p.chromium.launch_persistent_context(
-                        twitter_profile_dir, channel="chrome", **persistent_args
-                    )
-                except Exception as e:
-                    logger.info(f"Chrome channel unavailable for twitter profile fetch, fallback to Chromium: {e}")
-                    profile_context = p.chromium.launch_persistent_context(twitter_profile_dir, **persistent_args)
+                profile_context = _launch_with_browser_fallback(
+                    p.chromium.launch_persistent_context,
+                    config,
+                    feature="the Twitter profile fetch",
+                    prefer_channel="chrome",
+                    user_data_dir=twitter_profile_dir,
+                    **persistent_args,
+                )
                 context = profile_context
                 page = context.pages[0] if context.pages else context.new_page()
             else:
@@ -6781,6 +6881,7 @@ class Fetcher:
                     if resolver_rules:
                         launch_args["args"].append(f"--host-resolver-rules={resolver_rules}")
                         logger.info("Playwright Host Resolver Rules: %s", resolver_rules)
+                launch_args.update(_playwright_launch_kwargs(config))
                 if pw_proxy:
                     launch_args["proxy"] = pw_proxy
 
@@ -9013,6 +9114,7 @@ class Fetcher:
                 "headless": True,
                 "args": ["--disable-blink-features=AutomationControlled"],
             }
+            launch_args.update(_playwright_launch_kwargs(config))
             if pw_proxy:
                 launch_args["proxy"] = pw_proxy
 
@@ -16652,7 +16754,9 @@ class OutputHandler:
 
             with sync_playwright() as p:
                 try:
-                    browser = p.chromium.launch(headless=True)
+                    browser = p.chromium.launch(
+                        headless=True, **_playwright_launch_kwargs(config)
+                    )
                 except Exception as exc:
                     hint = _playwright_launch_error_hint(exc, "the Playwright PDF engine")
                     if hint:
@@ -16695,22 +16799,9 @@ class OutputHandler:
     @staticmethod
     def _find_chrome_executable(config):
         """Return a local Chrome/Chromium binary for the Playwright-free PDF path."""
-        candidates = []
-        env_override = os.environ.get("SURF_CHROME_EXECUTABLE", "").strip()
-        if env_override:
-            candidates.append(env_override)
-        config_value = ""
-        has_section = getattr(config, "has_section", lambda _name: False)
-        if has_section("Browser"):
-            config_value = (config.get("Browser", "chrome_executable", fallback="") or "").strip()
-        if config_value:
-            candidates.append(config_value)
-
-        for candidate in candidates:
-            resolved = resolve_user_path(candidate)
-            if os.path.isfile(resolved) or shutil.which(resolved):
-                return resolved
-            logger.warning("Configured Chrome executable not found: %s", candidate)
+        binary = _resolve_browser_binary(config)
+        if binary:
+            return binary
 
         for name in OutputHandler._CHROME_CANDIDATES:
             found = shutil.which(name)
@@ -17514,7 +17605,8 @@ class OutputHandler:
                 "Failed to generate PDF. Configure [Output] pdf_engine (playwright, chrome, "
                 "weasyprint) and make sure one of them is usable: the optional Playwright "
                 "extra (`uv sync --extra browser` + `uv run playwright install --with-deps "
-                "chromium`), a local Chrome/Chromium build ([Browser] chrome_executable / "
+                "chromium`), a local Chrome/Chromium build ([Browser] chromium_executable / "
+                "chrome_executable / launch_channel, or SURF_CHROMIUM_EXECUTABLE / "
                 "SURF_CHROME_EXECUTABLE), or the optional WeasyPrint extra (`uv sync --extra pdf`)."
             )
 
@@ -18396,28 +18488,25 @@ print(json.dumps(cookies, ensure_ascii=False))
                 if pw_proxy:
                     persistent_args["proxy"] = pw_proxy
 
-                try:
-                    context = p.chromium.launch_persistent_context(profile_dir, channel="chrome", **persistent_args)
-                except Exception as e:
-                    logger.info(f"Chrome channel unavailable for login, fallback to Chromium: {e}")
-                    try:
-                        context = p.chromium.launch_persistent_context(profile_dir, **persistent_args)
-                    except Exception as launch_error:
-                        hint = _playwright_launch_error_hint(launch_error, "interactive login")
-                        raise RuntimeError(f"Chromium launch failed: {hint or launch_error}") from launch_error
+                context = _launch_with_browser_fallback(
+                    p.chromium.launch_persistent_context,
+                    config,
+                    feature="interactive login",
+                    prefer_channel="chrome",
+                    user_data_dir=profile_dir,
+                    **persistent_args,
+                )
             else:
                 launch_args = {"headless": False}
                 if pw_proxy:
                     launch_args["proxy"] = pw_proxy
-                try:
-                    browser = p.chromium.launch(channel="chrome", **launch_args)
-                except Exception as e:
-                    logger.info(f"Chrome channel unavailable for login, fallback to Chromium: {e}")
-                    try:
-                        browser = p.chromium.launch(**launch_args)
-                    except Exception as launch_error:
-                        hint = _playwright_launch_error_hint(launch_error, "interactive login")
-                        raise RuntimeError(f"Chromium launch failed: {hint or launch_error}") from launch_error
+                browser = _launch_with_browser_fallback(
+                    p.chromium.launch,
+                    config,
+                    feature="interactive login",
+                    prefer_channel="chrome",
+                    **launch_args,
+                )
 
                 if normalized_site_name == "zhihu":
                     context = Fetcher._create_stealth_context(browser, login_url)
