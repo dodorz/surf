@@ -117,9 +117,13 @@ and `SURF_BROWSER_CHANNEL`. `[Browser] chrome_executable` / `SURF_CHROME_EXECUTA
 (the Playwright-free PDF fallback setting) is reused for Playwright launches when
 `chromium_executable` is empty, so one path can serve both.
 
-Interactive login, the persistent Twitter profile and the PDF fallback engine already
-prefer `channel = chrome` and silently fall back to the bundled Chromium, which covers
-most desktops. With either setting above you can skip the browser download:
+Interactive login and the persistent Twitter profile try the configured browser first, then
+the installed Chrome (`channel = chrome`), then Edge (`channel = msedge`), then any
+Chromium binary detected on `PATH`, under `/Applications`, or in the Windows Chrome/Edge
+install locations, and only then Playwright's bundled Chromium. The Playwright-free PDF
+fallback uses the same detection, so a desktop install works without
+`playwright install chromium`. Plain headless fetches still default to the bundled
+build. With either setting above you can skip the browser download:
 
 ```bash
 uv sync --extra browser       # no `playwright install chromium` step needed

@@ -100,9 +100,12 @@ chromium_executable =          ; /usr/bin/chromium、/snap/bin/chromium、Brave�
 `SURF_CHROME_EXECUTABLE`（原本给无 Playwright 的 PDF 回退用）在
 `chromium_executable` 为空时也会用于 Playwright，因此一个路径就能同时服务两边。
 
-交互式登录、Twitter 持久化 profile 和 PDF 回退引擎本来就优先用
-`channel = chrome`，失败再退回 Playwright 自带 Chromium，所以多数桌面环境开箱即用。
-配置上面任一项后可以跳过浏览器下载：
+交互式登录和 Twitter 持久化 profile 的启动顺序是：配置的浏览器 → 已安装的 Chrome
+（`channel = chrome`）→ Edge（`channel = msedge`）→ `PATH`、`/Applications` 或 Windows
+Chrome/Edge 安装目录中的 Chromium/Chrome/Edge 二进制 → 最后才退回 Playwright 自带的
+Chromium。无 Playwright 的 PDF 回退用同一套探测逻辑，所以桌面环境不执行
+`playwright install chromium` 也能用。普通无头抓取仍默认使用自带构建。配置上面任一
+项后可以跳过浏览器下载：
 
 ```bash
 uv sync --extra browser       # 无需再执行 `playwright install chromium`

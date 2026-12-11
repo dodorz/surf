@@ -181,6 +181,9 @@ obscura_navigation_timeout = 60
 ; Playwright channel for a brand build: chrome, chrome-beta, chrome-dev,
 ; chrome-canary, msedge, msedge-beta, msedge-dev, msedge-canary
 ; (env override: SURF_BROWSER_CHANNEL)
+; Interactive login and the Twitter profile already try chrome, then msedge,
+; then a detected Chromium binary before the bundled build, so a desktop
+; install usually needs no setting here.
 launch_channel =
 ; Path to a Chromium-compatible binary (Snap/Flatpak Chromium, Brave, Vivaldi,
 ; ...) passed to Playwright as executable_path. Wins over launch_channel.

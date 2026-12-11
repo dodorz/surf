@@ -284,12 +284,6 @@ def test_launch_kwargs_channel_from_environment(monkeypatch):
     assert surf._playwright_launch_kwargs(_BrowserConfig()) == {"channel": "chrome-beta"}
 
 
-def test_launch_kwargs_prefer_system_chrome():
-    assert surf._playwright_launch_kwargs(_BrowserConfig(), prefer_channel="chrome") == {
-        "channel": "chrome"
-    }
-
-
 def test_launch_kwargs_executable_wins_over_channel(tmp_path):
     binary = tmp_path / "chromium"
     binary.write_text("")
@@ -317,31 +311,70 @@ def test_launch_kwargs_missing_executable_falls_back_to_bundled():
     assert surf._playwright_launch_kwargs(_BrowserConfig(chromium_executable="/nope/chromium")) == {}
 
 
-def test_launch_candidates_order():
-    assert surf._playwright_launch_candidates(_BrowserConfig(), prefer_channel="chrome") == [
+def test_launch_candidates_without_system_preference():
+    # Plain headless fetches keep using the bundled Chromium by default.
+    assert surf._playwright_launch_candidates(_BrowserConfig()) == [{}]
+
+
+def test_launch_candidates_prefer_system_browsers(monkeypatch):
+    monkeypatch.setattr(surf, "_detect_system_browser_binary", lambda: None)
+    assert surf._playwright_launch_candidates(_BrowserConfig(), prefer_system=True) == [
         {"channel": "chrome"},
-        {},
-    ]
-    assert surf._playwright_launch_candidates(_BrowserConfig(launch_channel="msedge"), prefer_channel="chrome") == [
         {"channel": "msedge"},
+        {},
+    ]
+
+def test_launch_candidates_include_detected_binary(monkeypatch):
+    monkeypatch.setattr(surf, "_detect_system_browser_binary", lambda: "/usr/bin/chromium")
+    assert surf._playwright_launch_candidates(_BrowserConfig(), prefer_system=True) == [
         {"channel": "chrome"},
+        {"channel": "msedge"},
+        {"executable_path": "/usr/bin/chromium"},
+        {},
+    ]
+
+def test_launch_candidates_keep_configured_channel_first(monkeypatch):
+    monkeypatch.setattr(surf, "_detect_system_browser_binary", lambda: None)
+    assert surf._playwright_launch_candidates(_BrowserConfig(launch_channel="chrome"), prefer_system=True) == [
+        {"channel": "chrome"},
+        {"channel": "msedge"},
+        {},
+    ]
+    assert surf._playwright_launch_candidates(_BrowserConfig(launch_channel="chrome-beta"), prefer_system=True) == [
+        {"channel": "chrome-beta"},
+        {"channel": "chrome"},
+        {"channel": "msedge"},
         {},
     ]
 
 
-def test_launch_with_browser_fallback_retries_bundled():
+def test_launch_candidates_skip_channels_for_executable(tmp_path, monkeypatch):
+    binary = tmp_path / "chromium"
+    binary.write_text("")
+    monkeypatch.setattr(surf, "_detect_system_browser_binary", lambda: "/usr/bin/chromium")
+    assert surf._playwright_launch_candidates(
+        _BrowserConfig(chromium_executable=str(binary)), prefer_system=True
+    ) == [{"executable_path": str(binary)}, {}]
+
+
+def test_launch_with_browser_fallback_retries_bundled(monkeypatch):
+    monkeypatch.setattr(surf, "_detect_system_browser_binary", lambda: None)
     calls = []
 
     def _launch(**kwargs):
         calls.append(kwargs)
         if "channel" in kwargs:
-            raise RuntimeError("Chrome channel unavailable")
+            raise RuntimeError("channel unavailable")
         return "browser"
 
     assert surf._launch_with_browser_fallback(
-        _launch, _BrowserConfig(), feature="test", prefer_channel="chrome", headless=True
+        _launch, _BrowserConfig(), feature="test", prefer_system=True, headless=True
     ) == "browser"
-    assert calls == [{"headless": True, "channel": "chrome"}, {"headless": True}]
+    assert calls == [
+        {"headless": True, "channel": "chrome"},
+        {"headless": True, "channel": "msedge"},
+        {"headless": True},
+    ]
 
 
 def test_launch_with_browser_fallback_reports_hint():

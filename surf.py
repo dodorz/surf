@@ -147,15 +147,14 @@ def _resolve_browser_binary(config):
     return None
 
 
-def _playwright_launch_kwargs(config, prefer_channel=None):
+def _playwright_launch_kwargs(config):
     """Return launch kwargs that pick which browser binary Playwright drives.
 
     ``[Browser] chromium_executable`` (env ``SURF_CHROMIUM_EXECUTABLE``) becomes
     ``executable_path`` and takes precedence. Otherwise ``[Browser]
     launch_channel`` (env ``SURF_BROWSER_CHANNEL``) selects an installed brand
-    build such as ``chrome`` or ``msedge``. When nothing is configured the
-    bundled Playwright Chromium is used, unless ``prefer_channel`` asks for a
-    system build first.
+    build such as ``chrome`` or ``msedge``. With neither configured Playwright
+    falls back to its bundled Chromium.
     """
     binary = _resolve_browser_binary(config)
     if binary:
@@ -165,46 +164,131 @@ def _playwright_launch_kwargs(config, prefer_channel=None):
     )
     if channel:
         return {"channel": channel}
-    if prefer_channel:
-        return {"channel": prefer_channel}
     return {}
 
 
-def _playwright_launch_candidates(config, prefer_channel=None):
-    """Candidate launch kwargs, most preferred first, bundled Chromium last."""
+# Chromium-compatible browsers Surf can drive through Playwright. Ordered so
+# that Chrome wins over Edge, matching what users usually expect.
+_SYSTEM_BROWSER_CHANNELS = ("chrome", "msedge")
+_SYSTEM_BROWSER_CANDIDATES = (
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+    "chrome",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "msedge",
+)
+_SYSTEM_BROWSER_PATHS = (
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+)
+
+
+def _detect_system_browser_binary():
+    """Return an already installed Chromium-compatible binary, or None.
+
+    Looks on ``PATH`` and at the well-known install locations of Chrome,
+    Chromium and Edge. Windows installs that are not on ``PATH`` are covered by
+    ``channel="msedge"`` first, so this is only the last resort before the
+    bundled Playwright build.
+    """
+    for name in _SYSTEM_BROWSER_CANDIDATES:
+        found = shutil.which(name)
+        if found:
+            return found
+
+    paths = list(_SYSTEM_BROWSER_PATHS)
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        # Per-user Chrome/Edge installs live under LOCALAPPDATA on Windows.
+        paths.extend(
+            (
+                os.path.join(local_app_data, "Google", "Chrome", "Application", "chrome.exe"),
+                os.path.join(local_app_data, "Microsoft", "Edge", "Application", "msedge.exe"),
+            )
+        )
+    for path in paths:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _describe_launch_candidate(extra):
+    """Human-readable label for one Playwright launch attempt."""
+    if extra.get("channel"):
+        return f"channel={extra['channel']}"
+    if extra.get("executable_path"):
+        return str(extra["executable_path"])
+    return "bundled Playwright Chromium"
+
+
+def _playwright_launch_candidates(config, prefer_system=False):
+    """Candidate launch kwargs, most preferred first, bundled Chromium last.
+
+    ``prefer_system`` is used by the headed features (interactive login, the
+    persistent Twitter profile): they try the configured browser, then the
+    installed Chrome and Edge builds, then a detected Chromium binary, and only
+    then Playwright's own download.
+    """
     candidates = []
     configured = _playwright_launch_kwargs(config)
     if configured:
         candidates.append(configured)
-    if prefer_channel and {"channel": prefer_channel} not in candidates:
-        candidates.append({"channel": prefer_channel})
+
+    if prefer_system and not configured.get("executable_path"):
+        for channel in _SYSTEM_BROWSER_CHANNELS:
+            if configured.get("channel") == channel:
+                continue
+            candidates.append({"channel": channel})
+        detected = _detect_system_browser_binary()
+        if detected:
+            candidates.append({"executable_path": detected})
+
     candidates.append({})
     return candidates
 
 
-def _launch_with_browser_fallback(launcher, config, *, feature, prefer_channel=None, **kwargs):
-    """Call ``launcher`` with the configured browser first, bundled Chromium last.
+def _launch_with_browser_fallback(launcher, config, *, feature, prefer_system=False, **kwargs):
+    """Call ``launcher`` with the most preferred browser first, bundled last.
 
-    Features that used to hardcode ``channel="chrome"`` (interactive login and
-    the persistent Twitter profile) keep preferring a system Chrome build, but
-    honour an explicit ``[Browser]`` selection and always fall back to the
-    bundled Chromium so a missing system build stays non-fatal.
+    Headed features keep preferring an installed browser, but honour an explicit
+    ``[Browser]`` selection and always fall back to the bundled Chromium so a
+    missing system build stays non-fatal.
     """
-    last_error = None
-    attempts = _playwright_launch_candidates(config, prefer_channel=prefer_channel)
+    attempts = _playwright_launch_candidates(config, prefer_system=prefer_system)
+    errors = []
     for index, extra in enumerate(attempts):
         try:
             return launcher(**kwargs, **extra)
         except Exception as exc:  # Playwright raises one Error type for all failures
-            last_error = exc
+            errors.append((extra, exc))
             if index + 1 < len(attempts):
                 logger.info(
                     "Browser launch with %s failed (%s); trying the next candidate",
-                    extra or "bundled Chromium",
+                    _describe_launch_candidate(extra),
                     exc,
                 )
+    last_error = errors[-1][1]
+    tried = "; ".join(
+        f"{_describe_launch_candidate(extra)} -> {str(exc).splitlines()[0][:160]}"
+        for extra, exc in errors
+    )
     hint = _playwright_launch_error_hint(last_error, feature)
-    raise RuntimeError(f"Chromium launch failed: {hint or last_error}") from last_error
+    advice = hint or (
+        "Install the bundled build with `uv run playwright install chromium`, or point "
+        "Surf at an installed browser via [Browser] launch_channel (chrome/msedge) or "
+        "chromium_executable."
+    )
+    raise RuntimeError(
+        f"Chromium launch failed ({feature}). Tried: {tried}. {advice[:1].upper() + advice[1:]}"
+    ) from last_error
 
 
 def _require_playwright(feature):
@@ -6849,7 +6933,7 @@ class Fetcher:
                     p.chromium.launch_persistent_context,
                     config,
                     feature="the Twitter profile fetch",
-                    prefer_channel="chrome",
+                    prefer_system=True,
                     user_data_dir=twitter_profile_dir,
                     **persistent_args,
                 )
@@ -16776,25 +16860,8 @@ class OutputHandler:
             return False
 
     # Well-known Chrome/Chromium/Edge locations, used when no browser is on PATH.
-    _CHROME_CANDIDATES = (
-        "google-chrome",
-        "google-chrome-stable",
-        "chromium",
-        "chromium-browser",
-        "chrome",
-        "microsoft-edge",
-        "microsoft-edge-stable",
-        "msedge",
-    )
-    _CHROME_PATHS = (
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    )
+    _CHROME_CANDIDATES = _SYSTEM_BROWSER_CANDIDATES
+    _CHROME_PATHS = _SYSTEM_BROWSER_PATHS
 
     @staticmethod
     def _find_chrome_executable(config):
@@ -16802,15 +16869,7 @@ class OutputHandler:
         binary = _resolve_browser_binary(config)
         if binary:
             return binary
-
-        for name in OutputHandler._CHROME_CANDIDATES:
-            found = shutil.which(name)
-            if found:
-                return found
-        for path in OutputHandler._CHROME_PATHS:
-            if os.path.isfile(path):
-                return path
-        return None
+        return _detect_system_browser_binary()
 
     @staticmethod
     def _generate_with_headless_chrome(full_html, filepath, config):
@@ -18492,7 +18551,7 @@ print(json.dumps(cookies, ensure_ascii=False))
                     p.chromium.launch_persistent_context,
                     config,
                     feature="interactive login",
-                    prefer_channel="chrome",
+                    prefer_system=True,
                     user_data_dir=profile_dir,
                     **persistent_args,
                 )
@@ -18504,7 +18563,7 @@ print(json.dumps(cookies, ensure_ascii=False))
                     p.chromium.launch,
                     config,
                     feature="interactive login",
-                    prefer_channel="chrome",
+                    prefer_system=True,
                     **launch_args,
                 )
 
@@ -20146,15 +20205,20 @@ Exit status is 0 on success and non-zero when the input could not be processed.
         if not login_url:
             parser.error(f"Unsupported site: {site_name}. Supported: {', '.join(AuthHandler.LOGIN_URLS.keys())}")
         login_site = AuthHandler.normalize_site_name(site_name)
-        success = AuthHandler.interactive_login(
-            login_site,
-            login_url,
-            config,
-            proxy_mode,
-            custom_proxy,
-            twitter_browser=args.twitter_browser,
-            twitter_profile=args.twitter_profile,
-        )
+        try:
+            success = AuthHandler.interactive_login(
+                login_site,
+                login_url,
+                config,
+                proxy_mode,
+                custom_proxy,
+                twitter_browser=args.twitter_browser,
+                twitter_profile=args.twitter_profile,
+            )
+        except (RuntimeError, PlaywrightNotInstalled) as e:
+            # A missing browser must not dump a Playwright traceback on the user.
+            print(f"\nLogin failed: {e}")
+            sys.exit(1)
         sys.exit(0 if success else 1)
 
     # -S/--search: treat the positional input as keywords, then process every
