@@ -12,6 +12,7 @@ Surf 把一个网页、一个本地文件或一句搜索词，变成一份去掉
 - **静态 HTML 到重 JavaScript 页面。** 默认走普通 HTTP，需要时自动（或手动）启用无头浏览器（Obscura，或 Playwright）。
 - **真正的翻译。** 检测语言，调用 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 风格的 LLM 翻译，并把实际发生了什么写进 front matter。长文档按块翻译并自动重试；某一块重试后仍失败时保留该块原文并在日志里告警，而不是整篇放弃翻译。
 - **一套流程五种产物。** Markdown、HTML、PDF、音频、Pastebin，PDF 甚至可以不依赖浏览器。
+- **书签。** 可以把链接存成 `.url` 或 Markdown 书签文件，也可以直接提交到 Raindrop，不需要抓取和转换网页。
 - **认识站点。** Twitter/X、Reddit、Bluesky、微博、Threads、V2EX、微信公众号、知乎、小红书、NCPSSD、Pocket Casts、小宇宙、GitHub、Wikipedia、Foreign Affairs。
 - **失败不会凭空消失。** 抓不下来的 URL 会写到磁盘，之后可以重试。
 
@@ -295,6 +296,32 @@ uv run surf "https://example.com" -P
 ```
 
 发布不写本地文件，成功后打印 paste 链接。需要在 `[publish.pastebin] api_dev_key` 填好 key；`api_paste_expire_date` 和 `api_paste_private` 可选。
+
+### 书签
+
+书签功能处理的是 URL 本身，而不是提取后的正文。因此除非同时指定输出格式，否则不会抓取或转换页面。
+
+```bash
+uv run surf --bookmark "https://example.com"                     # 只写 .url 文件
+uv run surf --bookmark --bookmark-format md "https://example.com"  # 写 Markdown 书签
+uv run surf --bookmark --bookmark-format both "https://example.com"
+uv run surf --raindrop "https://example.com"                     # 只提交 Raindrop
+uv run surf --bookmark --raindrop "https://example.com"          # 文件 + Raindrop
+uv run surf -h --bookmark "https://example.com"                  # 先存 HTML，再加书签
+```
+
+本地书签格式由 `[Bookmark] format` 决定（`url`、`md`、`both` 或 `none`）。`.url` 是标准的 Internet Shortcut 文件（`[InternetShortcut]` + `URL=`）；Markdown 书签复用 Surf 的 front matter（`title`、`source`、`created`、`updated`、`tags`），正文是一条链接和页面描述。文件存到 `[Bookmark] dir`，也可以用 `--bookmark-dir` 指定。
+
+Raindrop 提交走 Raindrop REST API，需要先在 <https://app.raindrop.io/settings/integrations> 生成 token：
+
+```bash
+uv run surf --raindrop --raindrop-token YOUR_TOKEN "https://example.com"
+uv run surf --raindrop --raindrop-collection Reading "https://example.com"
+```
+
+收藏集可以是数字 id，也可以是名称（大小写不敏感，`0` 表示 Unsorted）。标签来自 `--bookmark-tags` / `[Bookmark] tags`；两者都没设时使用页面 keywords。`[Bookmark] raindrop = true` 时，每次 `--bookmark` 也会提交 Raindrop。token 也可通过环境变量 `SURF_RAINDROP_TOKEN` 提供。
+
+书签参数与显式输出格式（`-f md`、`-h`、`-p`、`-a`、`-P`、`-o`）同时使用时，会先完成正常转换，再对最终解析出的源 URL 加书签。
 
 ### 决定存到哪里
 
@@ -585,7 +612,8 @@ uv run python surf_web.py --host 0.0.0.0 --root /surf
 - **主按钮只有一个：保存。** 输入区右侧那个大号主色按钮就是日常路径——按当前选项抓取，直接按所选格式进后台保存队列，不先生成预览。
 - **预览。** 生成结果卡片，可以先读内容再逐份选择格式保存。搜索模式下这个按钮变成 *搜索*，列出条目供勾选。
 - **全文保存。** 即使文字里含 URL 也整段保留，直接当帖子保存——"这是我自己写的笔记，别去抓"的快捷方式。它是一次性模式：下一次按「保存」会回到正常链接行为。
-- **每份文档一张卡片。** 卡片上有可编辑的保存目录和文件名，然后是格式按钮（MD / HTML / PDF / 音频 / Pastebin），同一份结果不用重新抓取就能导出成任意格式。*朗读* 按钮当场生成语音。
+- **每份文档一张卡片。** 卡片上有可编辑的保存目录和文件名，然后是格式按钮（MD / HTML / PDF / 音频 / Pastebin / 书签），同一份结果不用重新抓取就能导出成任意格式。*朗读* 按钮当场生成语音。
+- **书签。** 选择「书签」格式会按 `[Bookmark] dir` 生成 `.url` 和/或 Markdown 书签文件；勾选「同时提交到 Raindrop」时还会把源 URL 提交到 Raindrop。书签选项在输出面板里：文件格式、目录、标签和 Raindrop 开关。提交 Raindrop 需要配置 `[Bookmark] raindrop_token` 或 `SURF_RAINDROP_TOKEN`；书签保存不会生成文档，也不会跑翻译。
 - **三个预览页签。** Markdown、HTML 和原始提取文本并排。
 - **合并卡片。** 一次运行产生多份结果时，会多出一张卡片把它们合并成一个 Markdown/HTML/PDF/音频文档。
 - **实时翻译。** 开启翻译时卡片先显示原文，后台翻译任务完成后原地刷新。
@@ -691,6 +719,15 @@ engine = auto                       ; auto, paddleocr, rapidocr, tesseract
 lang = chi_sim+eng
 max_images = 20                     ; 0 表示不限制；--ocr-max-images 可覆盖
 
+[Bookmark]
+format = url                        ; none、url、md、both
+; dir = ./bookmarks                ; 按需创建
+; fetch_metadata = true            ; 尽力抓取标题/描述
+; tags = reading, science
+raindrop = false                    ; 每次 --bookmark 都提交 Raindrop
+raindrop_token =                    ; 环境变量：SURF_RAINDROP_TOKEN
+raindrop_collection = 0             ; id、名称，或 0（Unsorted）
+
 [publish.pastebin]
 api_dev_key = your_pastebin_api_key_here
 ```
@@ -720,6 +757,18 @@ api_dev_key = your_pastebin_api_key_here
 | `--html-inline` | HTML 中内联 CSS/JS |
 | `--no-front-matter` | 不写 YAML front matter |
 | `--archive` | 把源链接提交到 Wayback Machine |
+
+**书签**
+
+| 参数 | 含义 |
+| --- | --- |
+| `--bookmark` | 写本地书签文件（不给输出格式时只做书签，不转换页面） |
+| `--bookmark-format {none,url,md,both}` | 书签文件格式（默认 `[Bookmark] format`） |
+| `--bookmark-dir DIR` | 书签文件目录 |
+| `--bookmark-tags TAGS` | 逗号分隔的标签，用于 Markdown 书签和 Raindrop |
+| `--raindrop` | 把链接提交到 Raindrop |
+| `--raindrop-token TOKEN` | Raindrop API token（或 `SURF_RAINDROP_TOKEN`） |
+| `--raindrop-collection ID\|NAME` | Raindrop 收藏集（`0` = Unsorted） |
 
 **语言与音频**
 

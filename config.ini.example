@@ -42,6 +42,25 @@ no_front_matter = false
 ; (CLI --html-inline and the Web UI checkbox can force it on per run)
 html_inline = false
 
+[Bookmark]
+; Local bookmark files written by --bookmark (CLI) and the Web UI 书签 format.
+; Format: none = no local file, url = .url Internet Shortcut, md = Markdown
+; link, both = write both
+format = url
+; Directory for bookmark files (created on demand)
+dir = ./bookmarks
+; Fetch the page title and description for bookmarks over plain HTTP
+fetch_metadata = true
+; Tags for bookmark files and Raindrop items, comma-separated
+tags =
+; Submit every bookmark to Raindrop (--raindrop forces it on per run)
+raindrop = false
+; Raindrop API token from https://app.raindrop.io/settings/integrations
+; Environment override: SURF_RAINDROP_TOKEN
+raindrop_token =
+; Raindrop collection id (0 = Unsorted) or collection name
+raindrop_collection = 0
+
 [Content]
 ; Content extractor: auto (readability then trafilatura fallback), readability, trafilatura, raw
 ; CLI -e/--extractor / -R / -T / -U and the Web UI extractor option override this per run.

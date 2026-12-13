@@ -18059,6 +18059,542 @@ class PublishHandler:
             logger.error(f"Failed to publish to pastebin: {e}")
             return None
 
+
+class BookmarkError(RuntimeError):
+    """Raised when a bookmark file cannot be written or Raindrop rejects one."""
+
+
+class BookmarkHandler:
+    """Write local bookmark files and submit URLs to Raindrop.
+
+    Two independent actions are supported and can be combined:
+
+    * a local bookmark file in ``.url`` (Internet Shortcut) and/or Markdown form;
+    * a Raindrop item created through its REST API.
+
+    Titles and descriptions are best-effort: they come from the already fetched
+    document when one is available, otherwise from a short plain-HTTP metadata
+    fetch. A network failure only degrades the bookmark, it never aborts it.
+    """
+
+    RAINDROP_ENDPOINT = "https://api.raindrop.io/rest/v1/raindrop"
+    RAINDROP_COLLECTIONS_ENDPOINT = "https://api.raindrop.io/rest/v1/collections"
+    BOOKMARK_FORMATS = {"none", "url", "md", "both"}
+
+    @staticmethod
+    def _split_tags(raw):
+        """Split a comma separated tag list (full-width commas accepted)."""
+        if not raw:
+            return []
+        if isinstance(raw, (list, tuple, set)):
+            values = list(raw)
+        else:
+            values = str(raw).replace("，", ",").split(",")
+        tags = []
+        seen = set()
+        for value in values:
+            tag = OutputHandler._normalize_frontmatter_scalar(value)
+            if not tag:
+                continue
+            folded = tag.casefold()
+            if folded in seen:
+                continue
+            seen.add(folded)
+            tags.append(tag)
+        return tags
+
+    @staticmethod
+    def _title_from_url(url):
+        """Derive a human-readable fallback title from a URL."""
+        try:
+            parsed = urlparse(url or "")
+        except Exception:
+            return "Untitled"
+        if parsed.scheme == "file":
+            name = os.path.basename(unquote(parsed.path or ""))
+            return name or "Local file"
+        path = unquote(parsed.path or "").strip("/")
+        if path:
+            candidate = path.rsplit("/", 1)[-1]
+            stem, ext = os.path.splitext(candidate)
+            if ext.lower() in {".html", ".htm", ".php", ".asp", ".aspx", ".jsp", ".txt", ".md"}:
+                candidate = stem
+            if candidate and candidate.casefold() not in {"index", "default"}:
+                return candidate
+        return parsed.hostname or url or "Untitled"
+
+    @staticmethod
+    def _normalize_target(raw, config=None, proxy_mode_override=None, custom_proxy_override=None,
+                          resolve_short_url=False):
+        """Turn CLI input (share text, local path, or URL) into a bookmark target."""
+        value = str(raw or "").strip()
+        if not value:
+            raise BookmarkError("No URL to bookmark")
+
+        # Like the normal pipeline, accept a pasted share message and use its
+        # first URL instead of treating the whole text as a location.
+        if not value.lower().startswith(("http://", "https://", "file://")) and not _is_local_file_input(value):
+            extracted = Fetcher._extract_url_from_text(value)
+            if extracted:
+                value = extracted
+
+        if value.lower().startswith("file://"):
+            return value
+
+        if _is_local_file_input(value):
+            local_path = _resolve_file_url_input(value)
+            if not local_path:
+                raise BookmarkError(f"Local file not found: {value}")
+            return pathlib.Path(local_path).resolve().as_uri()
+
+        if not value.lower().startswith(("http://", "https://")):
+            raise BookmarkError(f"Not a bookmarkable URL: {value}")
+
+        if resolve_short_url and config is not None:
+            try:
+                value = Fetcher._resolve_common_short_url(
+                    value,
+                    config,
+                    proxy_mode_override=proxy_mode_override,
+                    custom_proxy_override=custom_proxy_override,
+                )
+            except Exception as exc:
+                logger.debug("Could not resolve bookmark short URL %s: %s", value, exc)
+        return value
+
+    @staticmethod
+    def _fetch_metadata(url, config, proxy_mode_override=None, custom_proxy_override=None):
+        """Fetch title/description for a URL with a short, best-effort request."""
+        if not _config_bool(config, "Bookmark", "fetch_metadata", fallback=True):
+            return {}
+        if not (url or "").lower().startswith(("http://", "https://")):
+            return {}
+
+        req_proxies, _ = Fetcher._get_proxies(config, proxy_mode_override, custom_proxy_override)
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        }
+        try:
+            response = _requests_get_interruptibly(
+                url,
+                headers=headers,
+                proxies=req_proxies,
+                timeout=20,
+                allow_redirects=True,
+            )
+            response.raise_for_status()
+            html_content = Fetcher._decode_response_text(response)
+            metadata = OutputHandler._extract_metadata(
+                html_content,
+                source_url=getattr(response, "url", None) or url,
+            )
+            return metadata or {}
+        except Exception as exc:
+            logger.debug("Could not fetch bookmark metadata for %s: %s", url, exc)
+            return {}
+
+    @staticmethod
+    def _unique_filepath(directory, title, extension):
+        """Return the first non-existing ``<title><extension>`` path."""
+        os.makedirs(directory, exist_ok=True)
+        safe_title = OutputHandler._safe_filename_title(title, max_len=120)
+        filepath = os.path.join(directory, f"{safe_title}{extension}")
+        if not os.path.exists(filepath):
+            return filepath
+        for index in range(1, 1000):
+            candidate = os.path.join(directory, f"{safe_title} ({index}){extension}")
+            if not os.path.exists(candidate):
+                return candidate
+        return os.path.join(directory, f"{safe_title} ({int(time.time())}){extension}")
+
+    @staticmethod
+    def _write_url_file(directory, title, url):
+        """Write an ``.url`` Internet Shortcut file."""
+        filepath = BookmarkHandler._unique_filepath(directory, title, ".url")
+        try:
+            # CRLF keeps Windows shell and browser bookmark readers happy;
+            # the file is still plain UTF-8 text elsewhere.
+            with open(filepath, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write("[InternetShortcut]\n")
+                handle.write(f"URL={url}\n")
+        except OSError as exc:
+            raise BookmarkError(f"Failed to write bookmark file {filepath}: {exc}")
+        return filepath
+
+    @staticmethod
+    def _write_markdown_file(directory, title, url, description=None, tags=None, metadata=None):
+        """Write a Markdown bookmark with the same front matter shape as notes."""
+        filepath = BookmarkHandler._unique_filepath(directory, title, ".md")
+        meta = dict(metadata or {})
+        meta["title"] = OutputHandler._normalize_frontmatter_scalar(title) or BookmarkHandler._title_from_url(url)
+        meta["source"] = url
+        if tags:
+            meta["tags"] = list(tags)
+        today = datetime.now().strftime("%Y-%m-%d")
+        if not meta.get("created"):
+            meta["created"] = today
+        if not meta.get("updated"):
+            meta["updated"] = today
+        front_matter = OutputHandler._generate_yaml_frontmatter(meta)
+
+        link_text = str(title or "").replace("[", "\\[").replace("]", "\\]")
+        body_lines = [f"# [{link_text}]({url})"]
+        if description:
+            body_lines.extend(["", f"> {description}"])
+        if tags:
+            body_lines.extend(["", "Tags: " + ", ".join(f"`{tag}`" for tag in tags)])
+        body = "\n".join(body_lines) + "\n"
+        content = front_matter.rstrip("\n") + "\n\n" + body
+        try:
+            with open(filepath, "w", encoding="utf-8") as handle:
+                handle.write(content)
+        except OSError as exc:
+            raise BookmarkError(f"Failed to write bookmark file {filepath}: {exc}")
+        return filepath
+
+    @staticmethod
+    def _iter_collections(items):
+        for item in items or []:
+            if isinstance(item, dict):
+                yield item
+                yield from BookmarkHandler._iter_collections(item.get("children") or [])
+
+    @staticmethod
+    def _resolve_collection(collection, token, proxies):
+        """Resolve a collection id or (case-insensitive) name to its numeric id."""
+        raw = str(collection or "").strip()
+        if not raw or raw in {"0", "-1"}:
+            return 0
+        if re.fullmatch(r"\d+", raw):
+            return int(raw)
+
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            response = _requests_get_interruptibly(
+                BookmarkHandler.RAINDROP_COLLECTIONS_ENDPOINT,
+                headers=headers,
+                proxies=proxies,
+                timeout=30,
+            )
+        except requests.exceptions.RequestException as exc:
+            raise BookmarkError(f"Could not load Raindrop collections: {exc}")
+        if response.status_code == 401:
+            raise BookmarkError("Raindrop rejected the API token (401)")
+        if response.status_code >= 400:
+            raise BookmarkError(
+                f"Raindrop collections request failed ({response.status_code}): {response.text[:200]}"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        name = raw.casefold()
+        for item in BookmarkHandler._iter_collections(payload.get("items") or []):
+            if str(item.get("title") or "").strip().casefold() == name:
+                try:
+                    return int(item.get("_id"))
+                except (TypeError, ValueError):
+                    break
+        raise BookmarkError(f"Raindrop collection not found: {raw}")
+
+    @staticmethod
+    def submit_to_raindrop(url, config, title=None, description=None, tags=None, token=None,
+                           collection=None, proxy_mode_override=None, custom_proxy_override=None):
+        """Create a Raindrop item and return its web URL."""
+        if not (url or "").lower().startswith(("http://", "https://")):
+            raise BookmarkError("Raindrop only accepts http(s) URLs; local files can only be bookmarked locally")
+
+        token = (
+            token
+            or os.environ.get("SURF_RAINDROP_TOKEN")
+            or config.get("Bookmark", "raindrop_token", fallback="")
+            or ""
+        ).strip()
+        if not token:
+            raise BookmarkError(
+                "Raindrop submission needs a token: set [Bookmark] raindrop_token, "
+                "SURF_RAINDROP_TOKEN, or --raindrop-token"
+            )
+
+        proxies, _ = Fetcher._get_proxies(config, proxy_mode_override, custom_proxy_override)
+        collection_id = BookmarkHandler._resolve_collection(collection, token, proxies)
+
+        payload = {"link": url}
+        if title:
+            payload["title"] = OutputHandler._normalize_frontmatter_scalar(title)
+        if description:
+            excerpt = OutputHandler._normalize_frontmatter_scalar(description)
+            if excerpt:
+                payload["excerpt"] = excerpt
+        if tags:
+            payload["tags"] = list(tags)
+        if collection_id > 0:
+            payload["collection"] = {"$id": collection_id}
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        try:
+            response = _requests_post_interruptibly(
+                BookmarkHandler.RAINDROP_ENDPOINT,
+                json=payload,
+                headers=headers,
+                proxies=proxies,
+                timeout=30,
+            )
+        except requests.exceptions.RequestException as exc:
+            raise BookmarkError(f"Raindrop request failed: {exc}")
+
+        if response.status_code == 401:
+            raise BookmarkError("Raindrop rejected the API token (401)")
+        if response.status_code == 429:
+            raise BookmarkError("Raindrop rate limit reached (429)")
+        if response.status_code >= 400:
+            raise BookmarkError(
+                f"Raindrop API error ({response.status_code}): {response.text[:200]}"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        if payload.get("result") is False:
+            raise BookmarkError(f"Raindrop rejected the bookmark: {payload}")
+
+        item = payload.get("item") or {}
+        item_id = item.get("_id")
+        if item_id:
+            return f"https://app.raindrop.io/my/{collection_id}/item/{item_id}"
+        return "https://app.raindrop.io/"
+
+    @staticmethod
+    def add_bookmark(url, config, args=None, title=None, description=None, html_content=None,
+                     proxy_mode_override=None, custom_proxy_override=None):
+        """Write the configured local files and/or submit the URL to Raindrop.
+
+        Returns a dict with ``files`` (written paths), ``raindrop`` (item URL or
+        ``None``), ``title`` and ``url``. Raises :class:`BookmarkError` when an
+        explicitly requested action fails.
+        """
+        target = BookmarkHandler._normalize_target(url)
+        settings = _resolve_bookmark_settings(args, config)
+        if not settings["write_local"] and not settings["submit"]:
+            raise BookmarkError("Nothing to bookmark: use --bookmark or --raindrop")
+        if settings["write_local"] and settings["format"] == "none" and not settings["submit"]:
+            raise BookmarkError(
+                "Bookmark format is 'none' and no Raindrop submission was requested; "
+                "nothing would be written"
+            )
+
+        metadata = {}
+        if html_content:
+            try:
+                metadata = OutputHandler._extract_metadata(html_content, source_url=target)
+            except Exception as exc:
+                logger.debug("Could not extract bookmark metadata from page HTML: %s", exc)
+                metadata = {}
+        elif title is None:
+            metadata = BookmarkHandler._fetch_metadata(
+                target,
+                config,
+                proxy_mode_override=proxy_mode_override,
+                custom_proxy_override=custom_proxy_override,
+            )
+
+        if title is None:
+            title = metadata.get("title")
+        title = OutputHandler._normalize_frontmatter_scalar(title) or BookmarkHandler._title_from_url(target)
+        if description is None:
+            description = metadata.get("description")
+        description = OutputHandler._normalize_frontmatter_scalar(description) if description else None
+
+        tags = list(settings["tags"])
+        if not tags:
+            tags = BookmarkHandler._split_tags(metadata.get("tags"))
+
+        files = []
+        if settings["write_local"]:
+            bookmark_format = settings["format"]
+            if bookmark_format in {"url", "both"}:
+                files.append(BookmarkHandler._write_url_file(settings["directory"], title, target))
+            if bookmark_format in {"md", "both"}:
+                files.append(
+                    BookmarkHandler._write_markdown_file(
+                        settings["directory"],
+                        title,
+                        target,
+                        description=description,
+                        tags=tags,
+                        metadata=metadata,
+                    )
+                )
+
+        raindrop_url = None
+        if settings["submit"]:
+            raindrop_url = BookmarkHandler.submit_to_raindrop(
+                target,
+                config,
+                title=title,
+                description=description,
+                tags=tags,
+                token=settings["token"],
+                collection=settings["collection"],
+                proxy_mode_override=proxy_mode_override,
+                custom_proxy_override=custom_proxy_override,
+            )
+
+        return {
+            "files": files,
+            "raindrop": raindrop_url,
+            "title": title,
+            "url": target,
+        }
+
+    @staticmethod
+    def run_bookmark_only(args, config, proxy_mode_override=None, custom_proxy_override=None):
+        """Bookmark the positional input without fetching/converting the page."""
+        raw = getattr(args, "url", None)
+        if not raw:
+            raise BookmarkError("No URL to bookmark")
+        target = BookmarkHandler._normalize_target(
+            raw,
+            config,
+            proxy_mode_override=proxy_mode_override,
+            custom_proxy_override=custom_proxy_override,
+            resolve_short_url=True,
+        )
+        return BookmarkHandler.add_bookmark(
+            target,
+            config,
+            args,
+            title=None,
+            description=None,
+            html_content=None,
+            proxy_mode_override=proxy_mode_override,
+            custom_proxy_override=custom_proxy_override,
+        )
+
+
+def _bookmark_requested(args):
+    """Whether any bookmark-related CLI option was supplied."""
+    names = (
+        "bookmark",
+        "raindrop",
+        "bookmark_format",
+        "bookmark_dir",
+        "bookmark_tags",
+        "raindrop_token",
+        "raindrop_collection",
+    )
+    return any(getattr(args, name, None) not in (None, False, "") for name in names)
+
+
+def _bookmark_conversion_requested(args):
+    """Whether the run should convert the page instead of only bookmarking it."""
+    return bool(
+        getattr(args, "format", None)
+        or getattr(args, "h", False)
+        or getattr(args, "p", False)
+        or getattr(args, "a", False)
+        or getattr(args, "P", False)
+        or getattr(args, "O", False)
+        or getattr(args, "output", None)
+    )
+
+
+def _resolve_bookmark_settings(args, config):
+    """Merge CLI overrides with the ``[Bookmark]`` section."""
+    args = args or argparse.Namespace()
+    bookmark_flag = bool(getattr(args, "bookmark", False))
+    raindrop_flag = bool(getattr(args, "raindrop", False))
+    explicit_format = getattr(args, "bookmark_format", None)
+    write_local = bookmark_flag or bool(explicit_format)
+
+    configured_format = (config.get("Bookmark", "format", fallback="url") or "url").strip().lower()
+    if configured_format not in BookmarkHandler.BOOKMARK_FORMATS:
+        logger.warning("Ignoring invalid [Bookmark] format '%s'; using 'url'", configured_format)
+        configured_format = "url"
+    bookmark_format = (explicit_format or configured_format) if write_local else "none"
+
+    directory = getattr(args, "bookmark_dir", None) or config.get_path(
+        "Bookmark", "dir", fallback="./bookmarks"
+    ) or resolve_user_path("./bookmarks")
+    tags = BookmarkHandler._split_tags(
+        getattr(args, "bookmark_tags", None) or config.get("Bookmark", "tags", fallback="")
+    )
+    submit = raindrop_flag or _config_bool(config, "Bookmark", "raindrop")
+    token = (
+        getattr(args, "raindrop_token", None)
+        or os.environ.get("SURF_RAINDROP_TOKEN")
+        or config.get("Bookmark", "raindrop_token", fallback="")
+        or ""
+    ).strip()
+    collection = str(
+        getattr(args, "raindrop_collection", None)
+        or config.get("Bookmark", "raindrop_collection", fallback="0")
+        or "0"
+    ).strip()
+
+    return {
+        "write_local": write_local,
+        "format": bookmark_format,
+        "directory": directory,
+        "tags": tags,
+        "submit": bool(submit),
+        "token": token,
+        "collection": collection,
+        "fetch_metadata": _config_bool(config, "Bookmark", "fetch_metadata", fallback=True),
+    }
+
+
+def _validate_bookmark_args(args, config, parser):
+    """Reject contradictory bookmark options before doing any work."""
+    if not _bookmark_requested(args):
+        return
+
+    if getattr(args, "search", False):
+        parser.error("bookmark options cannot be combined with -S/--search")
+
+    has_local_action = bool(
+        getattr(args, "bookmark", False)
+        or getattr(args, "bookmark_format", None)
+        or getattr(args, "raindrop", False)
+    )
+    if (getattr(args, "bookmark_dir", None) or getattr(args, "bookmark_tags", None)) and not has_local_action:
+        parser.error("--bookmark-dir/--bookmark-tags require --bookmark, --bookmark-format, or --raindrop")
+    if (getattr(args, "raindrop_token", None) or getattr(args, "raindrop_collection", None)) and not getattr(
+        args, "raindrop", False
+    ):
+        parser.error("--raindrop-token/--raindrop-collection require --raindrop")
+
+    settings = _resolve_bookmark_settings(args, config)
+    if settings["submit"] and not settings["token"]:
+        parser.error(
+            "Raindrop submission needs a token: set [Bookmark] raindrop_token, "
+            "SURF_RAINDROP_TOKEN, or --raindrop-token"
+        )
+    if not settings["write_local"] and not settings["submit"]:
+        parser.error("Nothing to bookmark: pass --bookmark to write a file or --raindrop to submit")
+    if settings["write_local"] and settings["format"] == "none" and not settings["submit"]:
+        parser.error("Bookmark format 'none' with no Raindrop submission would do nothing")
+
+
+def _print_bookmark_result(result):
+    """Print bookmark files and the Raindrop item URL."""
+    if not result:
+        return
+    _configure_stdout_utf8()
+    for filepath in result.get("files") or []:
+        print(f"Bookmark file: {filepath}")
+    if result.get("raindrop"):
+        print(f"Raindrop: {result['raindrop']}")
+
+
 def get_data_dir():
     """
     Get the base directory for storing application data.
@@ -19589,6 +20125,24 @@ def _save_single_result(prepared, args, config, filename_prefix="", search_query
                 filename_prefix=filename_prefix,
             )
 
+    if _bookmark_requested(args):
+        bookmark_description = processed.get("translated_description") or processed.get("original_description")
+        bookmark_title = processed.get("original_title") or title
+        try:
+            result = BookmarkHandler.add_bookmark(
+                source_url,
+                config,
+                args,
+                title=bookmark_title,
+                description=bookmark_description,
+                html_content=html_content,
+                proxy_mode_override=prepared["proxy_mode"],
+                custom_proxy_override=prepared["custom_proxy"],
+            )
+            _print_bookmark_result(result)
+        except BookmarkError as exc:
+            logger.error(f"Bookmark failed: {exc}")
+
 
 def _process_single_url(args, config, parser, proxy_mode, custom_proxy):
     """Fetch, convert, and save the URL in ``args.url`` using parsed CLI options."""
@@ -19602,6 +20156,18 @@ def _process_single_url(args, config, parser, proxy_mode, custom_proxy):
         _save_failed_url_note(args.url, config)
         raise
     if prepared is None:
+        if _bookmark_requested(args):
+            try:
+                result = BookmarkHandler.add_bookmark(
+                    args.url,
+                    config,
+                    args,
+                    proxy_mode_override=proxy_mode,
+                    custom_proxy_override=custom_proxy,
+                )
+                _print_bookmark_result(result)
+            except BookmarkError as exc:
+                logger.error(f"Bookmark failed: {exc}")
         return
     try:
         _save_single_result(prepared, args, config)
@@ -19874,6 +20440,14 @@ examples:
     surf "分享文案 https://x.com/..."          the first URL inside pasted text is used
     surf -hrn https://example.com             combined short flags (-h -r -n)
 
+  bookmarks
+    surf --bookmark https://example.com        write a .url bookmark file only
+    surf --bookmark --bookmark-format md      write a Markdown bookmark file only
+    surf --raindrop https://example.com       submit the URL to Raindrop only
+    surf --bookmark --raindrop https://example.com
+                                              write a .url file and submit to Raindrop
+    surf -h --bookmark https://example.com    save HTML, then also bookmark the URL
+
   local input
     surf ~/docs/article.html                  HTML, Markdown, text, local PDF
     surf file:///tmp/article.html             file:// URI
@@ -19970,6 +20544,50 @@ Exit status is 0 on success and non-zero when the input could not be processed.
         action="store_true",
         help="Submit the final source URL to the Wayback Machine and record the snapshot "
         "in front matter (default: [Output] archive)",
+    )
+
+    # ------------------------------------------------------------ bookmarks
+    group = parser.add_argument_group("bookmarks")
+    group.add_argument(
+        "--bookmark",
+        action="store_true",
+        help="Write a local bookmark file for the URL (format from --bookmark-format or "
+        "[Bookmark] format). Without an output format flag this bookmarks the URL only "
+        "and does not convert the page.",
+    )
+    group.add_argument(
+        "--bookmark-format",
+        choices=["none", "url", "md", "both"],
+        help="Bookmark file format: url = .url Internet Shortcut, md = Markdown link, "
+        "both = write both, none = no local file (default: [Bookmark] format)",
+    )
+    group.add_argument(
+        "--bookmark-dir",
+        metavar="DIR",
+        help="Directory for bookmark files (default: [Bookmark] dir)",
+    )
+    group.add_argument(
+        "--bookmark-tags",
+        metavar="TAGS",
+        help="Comma-separated tags written to the Markdown bookmark and sent to Raindrop "
+        "(default: [Bookmark] tags)",
+    )
+    group.add_argument(
+        "--raindrop",
+        action="store_true",
+        help="Submit the URL to Raindrop (implies bookmarking; needs [Bookmark] "
+        "raindrop_token, SURF_RAINDROP_TOKEN, or --raindrop-token)",
+    )
+    group.add_argument(
+        "--raindrop-token",
+        metavar="TOKEN",
+        help="Raindrop API token for this run (default: [Bookmark] raindrop_token)",
+    )
+    group.add_argument(
+        "--raindrop-collection",
+        metavar="ID|NAME",
+        help="Raindrop collection id or name (default: [Bookmark] raindrop_collection; "
+        "0 = Unsorted)",
     )
 
     # --------------------------------------------------- language and audio
@@ -20344,6 +20962,20 @@ Exit status is 0 on success and non-zero when the input could not be processed.
             print(f"\nLogin failed: {e}")
             sys.exit(1)
         sys.exit(0 if success else 1)
+
+    _validate_bookmark_args(args, config, parser)
+
+    # Bookmark-only mode: no output format was requested, so do not fetch and
+    # convert the page. With an explicit format the normal pipeline runs first,
+    # then the bookmark is added in _save_single_result.
+    if _bookmark_requested(args) and not _bookmark_conversion_requested(args):
+        try:
+            result = BookmarkHandler.run_bookmark_only(args, config, proxy_mode, custom_proxy)
+        except BookmarkError as exc:
+            logger.error(f"Bookmark failed: {exc}")
+            sys.exit(1)
+        _print_bookmark_result(result)
+        return
 
     # -S/--search: treat the positional input as keywords, then process every
     # selected result URL through the normal fetch/convert/save pipeline.

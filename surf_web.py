@@ -69,6 +69,8 @@ _ensure_local_surf_module()
 from surf import (
     Config,
     Fetcher,
+    BookmarkError,
+    BookmarkHandler,
     ContentProcessor,
     OcrHandler,
     OutputHandler,
@@ -1145,7 +1147,7 @@ HTML_TEMPLATE = """
     <main class="page">
         <section class="intro">
             <h1>一个链接，一份干净的文档。</h1>
-            <p>抓取网页或本地文件，去掉广告与噪音，按需翻译，然后保存为 Markdown、HTML、PDF 或音频。</p>
+            <p>抓取网页或本地文件，去掉广告与噪音，按需翻译，然后保存为 Markdown、HTML、PDF、音频、书签，或提交到 Pastebin / Raindrop。</p>
         </section>
 
         <form id="surfForm" class="panel composer">
@@ -1423,8 +1425,26 @@ HTML_TEMPLATE = """
                             <option value="pdf">PDF (.pdf)</option>
                             <option value="audio">音频 (.mp3)</option>
                             <option value="publish">发布到 Pastebin</option>
+                            <option value="bookmark">书签（.url / .md / Raindrop）</option>
                         </select>
                     </label>
+
+                    <div class="field" id="bookmarkOptionsGroup">
+                        <span class="field-label">书签选项（选择「书签」格式或点击结果卡片里的书签按钮时使用）</span>
+                        <select id="bookmarkFormat" name="bookmark_format" class="input">
+                            <option value="url" {% if default_bookmark_format == 'url' %}selected{% endif %}>URL 书签文件 (.url)</option>
+                            <option value="md" {% if default_bookmark_format == 'md' %}selected{% endif %}>Markdown 书签 (.md)</option>
+                            <option value="both" {% if default_bookmark_format == 'both' %}selected{% endif %}>同时生成 .url 和 .md</option>
+                            <option value="none" {% if default_bookmark_format == 'none' %}selected{% endif %}>不生成本地文件</option>
+                        </select>
+                        <input type="text" id="bookmarkDir" name="bookmark_dir" class="input" value="{{ default_bookmark_dir }}" placeholder="书签目录">
+                        <input type="text" id="bookmarkTags" name="bookmark_tags" class="input" value="{{ default_bookmark_tags }}" placeholder="标签，逗号分隔">
+                        <label class="check" style="margin-top: 9px;">
+                            <input type="checkbox" id="bookmarkRaindrop" name="bookmark_raindrop" {% if default_bookmark_raindrop %}checked{% endif %}>
+                            <span>同时提交到 Raindrop</span>
+                        </label>
+                        <span class="field-hint">提交 Raindrop 需要配置 <code>[Bookmark] raindrop_token</code> 或环境变量 <code>SURF_RAINDROP_TOKEN</code></span>
+                    </div>
 
                     <div class="field" id="ttsOptionsGroup">
                         <span class="field-label">TTS 语音（保存音频时使用）</span>
@@ -1664,6 +1684,7 @@ HTML_TEMPLATE = """
         const LANG_LABELS = { trans: '翻译', raw: '原文', both: '双语' };
         const PROXY_LABELS = { auto: '自动代理', win: '系统代理', env: '环境变量代理', custom: '自定义代理', no: '不使用代理' };
         const OCR_LABELS = { default: 'OCR 站点默认', on: 'OCR 开启', off: 'OCR 关闭' };
+        const FORMAT_LABELS = { md: 'MD', html: 'HTML', pdf: 'PDF', audio: '音频', publish: 'Pastebin', bookmark: '书签' };
 
         function updateOptionsSummary() {
             const summary = document.getElementById('optionsSummary');
@@ -1674,7 +1695,7 @@ HTML_TEMPLATE = """
                 LANG_LABELS[getCheckedRadioValue('lang')] || '',
                 PROXY_LABELS[getCheckedRadioValue('proxy')] || '',
                 OCR_LABELS[getCheckedRadioValue('ocr_mode')] || '',
-                (getSaveFormat() === 'publish' ? 'Pastebin' : getSaveFormat().toUpperCase()),
+                (FORMAT_LABELS[getSaveFormat()] || getSaveFormat().toUpperCase()),
             ];
             summary.textContent = parts.filter(Boolean).join(' · ');
         }
@@ -2022,6 +2043,7 @@ HTML_TEMPLATE = """
             { type: 'pdf', label: 'PDF' },
             { type: 'audio', label: '音频' },
             { type: 'publish', label: 'Pastebin' },
+            { type: 'bookmark', label: '书签' },
         ];
 
         function addSaveButtons(container, result) {
@@ -2033,6 +2055,9 @@ HTML_TEMPLATE = """
             const preferred = getSaveFormat();
 
             SAVE_FORMATS.forEach((format) => {
+                if (format.type === 'bookmark' && container.classList.contains('aggregate-card')) {
+                    return;
+                }
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'save-btn' + (format.type === preferred ? ' save-btn-primary' : '');
@@ -2286,7 +2311,7 @@ HTML_TEMPLATE = """
                     const urlSuffix = inputUrl
                         ? `：<br><span style="word-break: break-all;">${escapeHtml(inputUrl)}</span>`
                         : '';
-                    const queueLabel = fileType === 'publish' ? '发布任务' : `${fileType.toUpperCase()} 保存任务`;
+                    const queueLabel = fileType === 'publish' ? '发布任务' : (fileType === 'bookmark' ? '书签任务' : `${fileType.toUpperCase()} 保存任务`);
                     showStatus('success', `${queueLabel}已加入后台队列，可继续处理其他 URL${urlSuffix}`);
                     notifySaveJobState(result.job_id, 'pending');
                     pollSaveJob(result.job_id);
@@ -2428,7 +2453,7 @@ HTML_TEMPLATE = """
             data.podcast_transcribe = data.podcast_transcribe === 'on';
             data.html_inline = data.html_inline === 'on';
             data.no_front_matter = data.no_front_matter === 'on';
-            data.archive_source = data.archive_source === 'on';
+            data.bookmark_raindrop = data.bookmark_raindrop === 'on';
             data.save_full_text = fullTextMode;
             data.search_mode = data.search_mode === 'on';
             return data;
@@ -2678,6 +2703,8 @@ HTML_TEMPLATE = """
                         const fileTypeLabel = (job.fileType || '').toUpperCase();
                         if (job.fileType === 'publish') {
                             showToast('success', `已发布到: ${job.savePath}`, 8000);
+                        } else if (job.fileType === 'bookmark') {
+                            showToast('success', `书签已创建: ${job.savePath}`, 8000);
                         } else {
                             showToast('success', `${fileTypeLabel} 已保存到: ${job.savePath}`, 8000);
                         }
@@ -2934,6 +2961,80 @@ def resolve_web_bool_option(data, key, config, section, option):
     return _config_bool(config, section, option)
 
 
+def _web_form_bool(data, key, config, section, option):
+    """Boolean form value that also accepts HTML-style "on"/"true" strings."""
+    if key not in data or data.get(key) is None:
+        return _config_bool(config, section, option)
+    value = data.get(key)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def build_web_bookmark_args(form_data, config, target_dir=None):
+    """Translate Web UI bookmark fields into the CLI-compatible namespace."""
+    form_data = form_data or {}
+    bookmark_dir = (form_data.get("bookmark_dir") or "").strip()
+    if not bookmark_dir and target_dir:
+        bookmark_dir = target_dir
+    bookmark_format = (form_data.get("bookmark_format") or "").strip().lower() or None
+    return SimpleNamespace(
+        bookmark=True,
+        raindrop=_web_form_bool(form_data, "bookmark_raindrop", config, "Bookmark", "raindrop"),
+        bookmark_format=bookmark_format,
+        bookmark_dir=resolve_user_path(bookmark_dir) if bookmark_dir else None,
+        bookmark_tags=(form_data.get("bookmark_tags") or "").strip() or None,
+        raindrop_token=None,
+        raindrop_collection=None,
+    )
+
+
+def save_web_bookmark(result_data, form_data, save_dir, title, config, combine_all=False):
+    """Write/submit a bookmark for a Web UI save request and return its path(s)."""
+    if combine_all:
+        raise ValueError("合并结果不支持书签，请对单条结果加书签")
+
+    form_data = form_data or {}
+    result_data = result_data or {}
+    metadata = result_data.get("metadata") or {}
+
+    source_url = (metadata.get("source_url") or "").strip()
+    if not source_url:
+        source_url = extract_url_from_text((form_data.get("url") or ""))
+    if not source_url:
+        raise ValueError("书签只支持 URL，纯文本请用 Markdown 保存")
+
+    bookmark_title = result_data.get("original_title") or result_data.get("title")
+    if not bookmark_title and title and title != "Untitled":
+        bookmark_title = title
+    bookmark_description = (
+        metadata.get("translated_description")
+        or metadata.get("original_description")
+        or result_data.get("translated_description")
+    )
+    args = build_web_bookmark_args(form_data, config, target_dir=save_dir)
+    proxy_override, custom_proxy = resolve_web_save_proxy_overrides(form_data)
+
+    try:
+        result = BookmarkHandler.add_bookmark(
+            source_url,
+            config,
+            args,
+            title=bookmark_title,
+            description=bookmark_description,
+            html_content=metadata.get("html_content"),
+            proxy_mode_override=proxy_override,
+            custom_proxy_override=custom_proxy,
+        )
+    except BookmarkError as exc:
+        raise ValueError(f"书签保存失败：{exc}")
+
+    paths = list(result.get("files") or [])
+    if result.get("raindrop"):
+        paths.append(result["raindrop"])
+    return "; ".join(paths) if paths else "书签已创建"
+
+
 # Curated common edge-tts voices for the Web UI dropdown.
 _TTS_VOICE_CHOICES = [
     ("zh-CN-XiaoxiaoNeural", "晓晓 (zh-CN-XiaoxiaoNeural)"),
@@ -3076,6 +3177,14 @@ def get_web_ui_context(config):
     default_html_inline = _config_bool(config, "Output", "html_inline")
     default_no_front_matter = _config_bool(config, "Output", "no_front_matter")
     default_archive = _config_bool(config, "Output", "archive")
+    default_bookmark_format = (
+        config.get("Bookmark", "format", fallback="url") or "url"
+    ).strip().lower()
+    if default_bookmark_format not in {"none", "url", "md", "both"}:
+        default_bookmark_format = "url"
+    default_bookmark_dir = config.get_path("Bookmark", "dir", fallback="bookmarks")
+    default_bookmark_raindrop = _config_bool(config, "Bookmark", "raindrop")
+    default_bookmark_tags = (config.get("Bookmark", "tags", fallback="") or "").strip()
 
     default_search_engine = (
         config.get("Search", "engine", fallback=SearchHandler.DEFAULT_ENGINE) or ""
@@ -3139,6 +3248,10 @@ def get_web_ui_context(config):
         "default_html_inline": default_html_inline,
         "default_no_front_matter": default_no_front_matter,
         "default_archive": default_archive,
+        "default_bookmark_format": default_bookmark_format,
+        "default_bookmark_dir": default_bookmark_dir,
+        "default_bookmark_raindrop": default_bookmark_raindrop,
+        "default_bookmark_tags": default_bookmark_tags,
         "default_search_engine": default_search_engine,
         "default_search_limit": default_search_limit,
         "search_engine_options": search_engine_options,
@@ -3331,6 +3444,28 @@ def _run_web_save_job(job_id):
         customTitle = (data.get("customTitle") or "").strip()
         speak = bool(data.get("speak"))
 
+        # Bookmark saves skip the fetch/convert pipeline: the URL is the product.
+        if fileType == "bookmark":
+            save_path = save_web_bookmark(
+                data.get("data") or {},
+                data.get("formData") or {},
+                saveDir,
+                customTitle,
+                config,
+                combine_all=bool(data.get("combine_all")),
+            )
+            _store_save_job(
+                job_id,
+                {
+                    **job,
+                    "status": "done",
+                    "updated_at": time.time(),
+                    "savePath": save_path,
+                    "fileType": fileType,
+                },
+            )
+            return
+
         # Resolve resultData: formData always wins (save-time settings),
         # then explicit translation_job_id, then cached data as last resort
         translation_job_id = data.get("translation_job_id")
@@ -3395,6 +3530,7 @@ def _run_web_save_job(job_id):
             "html": config.get_path("Output", "html_dir", fallback="web"),
             "pdf": config.get_path("Output", "pdf_dir", fallback="pdf"),
             "audio": config.get_path("Output", "audio_dir", fallback="audio"),
+            "bookmark": config.get_path("Bookmark", "dir", fallback="bookmarks"),
         }
 
         # Publishing to Pastebin does not write local files.
@@ -3972,6 +4108,7 @@ def _process_web_request(data, translate_sync=False):
         "html": config.get_path("Output", "html_dir", fallback="web"),
         "pdf": config.get_path("Output", "pdf_dir", fallback="pdf"),
         "audio": config.get_path("Output", "audio_dir", fallback="audio"),
+        "bookmark": config.get_path("Bookmark", "dir", fallback="bookmarks"),
     }
     defaultSaveTitle = build_default_filename_stem(
         title,
@@ -4192,6 +4329,7 @@ def save_file():
         "html": config.get_path("Output", "html_dir", fallback="web"),
         "pdf": config.get_path("Output", "pdf_dir", fallback="pdf"),
         "audio": config.get_path("Output", "audio_dir", fallback="audio"),
+        "bookmark": config.get_path("Bookmark", "dir", fallback="bookmarks"),
     }
 
     # Use user-specified directory or default; publishing writes no local files.
@@ -4232,6 +4370,17 @@ def save_file():
                     }
                 )
             return jsonify({"success": True, "savePath": paste_url})
+
+        if fileType == "bookmark":
+            bookmark_path = save_web_bookmark(
+                resultData,
+                data.get("formData") or {},
+                targetDir,
+                customTitle or title,
+                config,
+                combine_all=bool(data.get("combine_all")),
+            )
+            return jsonify({"success": True, "savePath": bookmark_path})
 
         if fileType == "md":
             md_content = resultData.get("markdown", "")
@@ -4352,8 +4501,8 @@ def main():
         usage="%(prog)s [options]",
         description=(
             "Serve the Surf web interface: paste a URL or text and press 保存 to fetch\n"
-            "and save it as Markdown, HTML, PDF, audio, or a Pastebin post, or press\n"
-            "预览 first to read the result and pick a format per document."
+            "and save it as Markdown, HTML, PDF, audio, a bookmark, or a Pastebin post,\n"
+            "or press 预览 first to read the result and pick a format per document."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""

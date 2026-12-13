@@ -21,6 +21,8 @@ input ─▶ fetch ─▶ extract ─▶ (OCR) ─▶ translate ─▶ render �
   discarding the whole translation.
 - **Five outputs from one pipeline.** Markdown, HTML, PDF, audio, Pastebin — including a
   browser-less PDF chain.
+- **Bookmarks.** Save the URL as a `.url` or Markdown bookmark and/or push it to Raindrop
+  without converting the page.
 - **Site-aware.** Twitter/X, Reddit, Bluesky, Weibo, Threads, V2EX, WeChat, Zhihu,
   Xiaohongshu, NCPSSD, Pocket Casts, Xiaoyuzhou, GitHub, Wikipedia, Foreign Affairs.
 - **Failures are not lost.** A URL that cannot be fetched is written to disk so you can
@@ -367,6 +369,41 @@ uv run surf "https://example.com" -P
 
 Publishing writes no local file and prints the paste URL. It needs a `[publish.pastebin]
 api_dev_key`; `api_paste_expire_date` and `api_paste_private` are optional.
+
+### Bookmarks
+
+Bookmarking takes the URL itself, not the extracted article text, so it does not fetch or
+convert the page unless you also ask for an output format.
+
+```bash
+uv run surf --bookmark "https://example.com"                    # .url file only
+uv run surf --bookmark --bookmark-format md "https://example.com" # Markdown bookmark
+uv run surf --bookmark --bookmark-format both "https://example.com"
+uv run surf --raindrop "https://example.com"                    # Raindrop only
+uv run surf --bookmark --raindrop "https://example.com"         # file + Raindrop
+uv run surf -h --bookmark "https://example.com"                 # save HTML, then bookmark
+```
+
+The default local format comes from `[Bookmark] format` (`url`, `md`, `both`, or `none`).
+`.url` files are standard Internet Shortcuts (`[InternetShortcut]` + `URL=`); Markdown
+bookmarks reuse Surf's front matter (`title`, `source`, `created`, `updated`, `tags`) and
+contain a link plus the page description. Files go to `[Bookmark] dir`, or `--bookmark-dir`.
+
+Raindrop submission uses the Raindrop REST API and needs a token from
+<https://app.raindrop.io/settings/integrations>:
+
+```bash
+uv run surf --raindrop --raindrop-token YOUR_TOKEN "https://example.com"
+uv run surf --raindrop --raindrop-collection Reading "https://example.com"
+```
+
+A collection may be a numeric id or a case-insensitive name (`0` means Unsorted). Tags
+come from `--bookmark-tags` / `[Bookmark] tags`, or from the page keywords when neither is
+set. When `[Bookmark] raindrop = true`, every `--bookmark` run is also submitted. The token
+can also be supplied through `SURF_RAINDROP_TOKEN`.
+
+Combining bookmark flags with an explicit output format (`-f md`, `-h`, `-p`, `-a`, `-P`,
+`-o`) runs the normal conversion first, then bookmarks the resolved source URL.
 
 ### Choosing where it goes
 
@@ -815,8 +852,13 @@ lives in the collapsible options panel, whose header summarises the current choi
   saves it directly as a post — the shortcut for "this is my note, do not fetch anything".
   It is a one-shot mode: the next 保存 press goes back to normal link behaviour.
 - **One card per document.** Each card has an editable save directory and filename, then
-  format buttons (MD / HTML / PDF / 音频 / Pastebin) so you can export the same result in
-  any format without re-fetching. A 朗读 button generates speech on the spot.
+  format buttons (MD / HTML / PDF / 音频 / Pastebin / 书签) so you can export the same
+  result in any format without re-fetching. A 朗读 button generates speech on the spot.
+- **Bookmarks.** The 书签 format writes a `.url` and/or Markdown bookmark file into
+  `[Bookmark] dir` and, when the Raindrop box is checked, submits the source URL to
+  Raindrop. Bookmark options live in the output panel: file format, directory, tags and
+  the Raindrop toggle. Raindrop needs `[Bookmark] raindrop_token` or `SURF_RAINDROP_TOKEN`;
+  bookmark saves never write a document or run translation.
 - **Three preview tabs.** Markdown, HTML, and the raw extracted text sit side by side.
 - **Merge card.** When one run produces several results, an extra card merges them into a
   single Markdown/HTML/PDF/audio document.
@@ -939,6 +981,15 @@ engine = auto                       ; auto, paddleocr, rapidocr, tesseract
 lang = chi_sim+eng
 max_images = 20                     ; 0 = no limit; --ocr-max-images overrides
 
+[Bookmark]
+format = url                        ; none, url, md, both
+; dir = ./bookmarks                ; created on demand
+; fetch_metadata = true            ; best-effort title/description fetch
+; tags = reading, science
+raindrop = false                    ; submit every --bookmark to Raindrop
+raindrop_token =                    ; env: SURF_RAINDROP_TOKEN
+raindrop_collection = 0             ; id, name, or 0 (Unsorted)
+
 [publish.pastebin]
 api_dev_key = your_pastebin_api_key_here
 ```
@@ -970,6 +1021,18 @@ Grouped by the same sections as `--help`.
 | `--html-inline` | Inline CSS/JS into HTML |
 | `--no-front-matter` | Omit YAML front matter |
 | `--archive` | Submit the source URL to the Wayback Machine |
+
+**Bookmarks**
+
+| Option | Meaning |
+| --- | --- |
+| `--bookmark` | Write a local bookmark file (no page conversion unless a format flag is given) |
+| `--bookmark-format {none,url,md,both}` | Bookmark file format (default `[Bookmark] format`) |
+| `--bookmark-dir DIR` | Directory for bookmark files |
+| `--bookmark-tags TAGS` | Comma-separated tags for the Markdown file and Raindrop |
+| `--raindrop` | Submit the URL to Raindrop |
+| `--raindrop-token TOKEN` | Raindrop API token (or `SURF_RAINDROP_TOKEN`) |
+| `--raindrop-collection ID\|NAME` | Raindrop collection (`0` = Unsorted) |
 
 **Language and audio**
 
