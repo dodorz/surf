@@ -1431,20 +1431,23 @@ HTML_TEMPLATE = """
                     </label>
 
                     <div class="field" id="bookmarkOptionsGroup">
-                        <span class="field-label">书签选项（选择「书签」格式或点击结果卡片里的书签按钮时使用）</span>
+                        <span class="field-label">书签（本地文件与书签网站互相独立）</span>
+                        <label class="check" style="margin-bottom: 9px;">
+                            <input type="checkbox" id="bookmarkFile" name="bookmark_file" {% if default_bookmark_file %}checked{% endif %}>
+                            <span>保存书签文件</span>
+                        </label>
                         <select id="bookmarkFormat" name="bookmark_format" class="input">
                             <option value="url" {% if default_bookmark_format == 'url' %}selected{% endif %}>URL 书签文件 (.url)</option>
                             <option value="md" {% if default_bookmark_format == 'md' %}selected{% endif %}>Markdown 书签 (.md)</option>
                             <option value="both" {% if default_bookmark_format == 'both' %}selected{% endif %}>同时生成 .url 和 .md</option>
-                            <option value="none" {% if default_bookmark_format == 'none' %}selected{% endif %}>不生成本地文件</option>
                         </select>
                         <input type="text" id="bookmarkDir" name="bookmark_dir" class="input" value="{{ default_bookmark_dir }}" placeholder="书签目录">
                         <input type="text" id="bookmarkTags" name="bookmark_tags" class="input" value="{{ default_bookmark_tags }}" placeholder="标签，逗号分隔">
                         <label class="check" style="margin-top: 9px;">
                             <input type="checkbox" id="bookmarkRaindrop" name="bookmark_raindrop" {% if default_bookmark_raindrop %}checked{% endif %}>
-                            <span>同时提交到 Raindrop</span>
+                            <span>保存到书签网站（目前支持 Raindrop）</span>
                         </label>
-                        <span class="field-hint">提交 Raindrop 需要配置 <code>[Bookmark] raindrop_token</code> 或环境变量 <code>SURF_RAINDROP_TOKEN</code></span>
+                        <span class="field-hint">两个开关互不影响；提交 Raindrop 需要配置 <code>[Bookmark] raindrop_token</code> 或环境变量 <code>SURF_RAINDROP_TOKEN</code></span>
                     </div>
 
                     <div class="field" id="ttsOptionsGroup">
@@ -2454,6 +2457,7 @@ HTML_TEMPLATE = """
             data.podcast_transcribe = data.podcast_transcribe === 'on';
             data.html_inline = data.html_inline === 'on';
             data.no_front_matter = data.no_front_matter === 'on';
+            data.bookmark_file = data.bookmark_file === 'on';
             data.bookmark_raindrop = data.bookmark_raindrop === 'on';
             data.save_full_text = fullTextMode;
             data.search_mode = data.search_mode === 'on';
@@ -2979,10 +2983,19 @@ def build_web_bookmark_args(form_data, config, target_dir=None):
     if not bookmark_dir and target_dir:
         bookmark_dir = target_dir
     bookmark_format = (form_data.get("bookmark_format") or "").strip().lower() or None
+    if "bookmark_file" in form_data:
+        value = form_data.get("bookmark_file")
+        bookmark_file = value.strip().lower() in {"1", "true", "yes", "on"} if isinstance(value, str) else bool(value)
+    else:
+        configured_format = (
+            config.get("Bookmark", "format", fallback="url") or "url"
+        ).strip().lower()
+        bookmark_file = configured_format != "none"
+    site_enabled = _web_form_bool(form_data, "bookmark_raindrop", config, "Bookmark", "raindrop")
     return SimpleNamespace(
-        bookmark=True,
-        raindrop=_web_form_bool(form_data, "bookmark_raindrop", config, "Bookmark", "raindrop"),
-        bookmark_format=bookmark_format,
+        bookmark=bookmark_file,
+        bookmark_site="raindrop" if site_enabled else None,
+        bookmark_format=bookmark_format if bookmark_file else None,
         bookmark_dir=resolve_user_path(bookmark_dir) if bookmark_dir else None,
         bookmark_tags=(form_data.get("bookmark_tags") or "").strip() or None,
         raindrop_token=None,
@@ -3178,11 +3191,15 @@ def get_web_ui_context(config):
     default_html_inline = _config_bool(config, "Output", "html_inline")
     default_no_front_matter = _config_bool(config, "Output", "no_front_matter")
     default_archive = _config_bool(config, "Output", "archive")
-    default_bookmark_format = (
+    configured_bookmark_format = (
         config.get("Bookmark", "format", fallback="url") or "url"
     ).strip().lower()
-    if default_bookmark_format not in {"none", "url", "md", "both"}:
-        default_bookmark_format = "url"
+    if configured_bookmark_format not in {"none", "url", "md", "both"}:
+        configured_bookmark_format = "url"
+    default_bookmark_file = configured_bookmark_format != "none"
+    # "none" is represented by the unchecked file box; the dropdown still needs
+    # a concrete format for the case where the user enables the file.
+    default_bookmark_format = configured_bookmark_format if default_bookmark_file else "url"
     default_bookmark_dir = _resolve_bookmark_directory(config)
     default_bookmark_raindrop = _config_bool(config, "Bookmark", "raindrop")
     default_bookmark_tags = (config.get("Bookmark", "tags", fallback="") or "").strip()
@@ -3250,6 +3267,7 @@ def get_web_ui_context(config):
         "default_no_front_matter": default_no_front_matter,
         "default_archive": default_archive,
         "default_bookmark_format": default_bookmark_format,
+        "default_bookmark_file": default_bookmark_file,
         "default_bookmark_dir": default_bookmark_dir,
         "default_bookmark_raindrop": default_bookmark_raindrop,
         "default_bookmark_tags": default_bookmark_tags,

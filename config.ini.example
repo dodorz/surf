@@ -33,6 +33,9 @@ html_inline = false
 ; weasyprint needs `uv sync --extra pdf` and needs no browser at all;
 ; typst and pandoc are external binaries (see the options below).
 engine = auto
+; Paper size: A0-A6, Letter, Legal, Tabloid, Ledger, or a CSS size
+; such as "210mm 297mm". Applied to every PDF engine.
+format = A4
 ; Typst binary name or path (env override: SURF_TYPST_EXECUTABLE)
 typst_executable = typst
 ; Extra font directories for typst, comma or ':' separated. Typst falls back
@@ -51,11 +54,13 @@ pandoc_args =
 ; Format: none = no local file, url = .url Internet Shortcut, md = Markdown
 ; link, both = write both
 format = url
+; Bookmark website provider used when raindrop = true (only raindrop for now)
+site = raindrop
 ; Fetch the page title and description for bookmarks over plain HTTP
 fetch_metadata = true
 ; Tags for bookmark files and Raindrop items, comma-separated
 tags =
-; Submit every bookmark to Raindrop (--raindrop forces it on per run)
+; Enable bookmark website submission by default (--bookmark-site forces it on per run)
 raindrop = false
 ; Raindrop API token from https://app.raindrop.io/settings/integrations
 ; Environment override: SURF_RAINDROP_TOKEN

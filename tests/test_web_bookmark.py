@@ -21,6 +21,7 @@ def test_index_offers_bookmark_format_and_options():
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     assert 'value="bookmark"' in html
+    assert 'id="bookmarkFile" name="bookmark_file"' in html
     assert 'id="bookmarkFormat" name="bookmark_format"' in html
     assert 'id="bookmarkDir" name="bookmark_dir"' in html
     assert 'id="bookmarkTags" name="bookmark_tags"' in html
@@ -40,11 +41,20 @@ def test_web_ui_context_exposes_bookmark_defaults(tmp_path):
     assert context["default_bookmark_dir"] == str(tmp_path / "marks")
     assert context["default_bookmark_tags"] == "one,two"
     assert context["default_bookmark_raindrop"] is True
+    assert context["default_bookmark_file"] is True
 
 
 def test_web_ui_context_falls_back_for_invalid_bookmark_format(tmp_path):
     config = _make_config(tmp_path, format="nonsense")
     context = surf_web.get_web_ui_context(config)
+    assert context["default_bookmark_format"] == "url"
+    assert context["default_bookmark_file"] is True
+
+
+def test_web_ui_context_disables_the_file_box_for_format_none(tmp_path):
+    config = _make_config(tmp_path, format="none")
+    context = surf_web.get_web_ui_context(config)
+    assert context["default_bookmark_file"] is False
     assert context["default_bookmark_format"] == "url"
 
 
@@ -119,6 +129,7 @@ def test_save_endpoint_can_submit_only_to_raindrop(monkeypatch, tmp_path):
                 "url": "https://example.com/page",
                 "proxy": "no",
                 "bookmark_format": "none",
+                "bookmark_file": False,
                 "bookmark_dir": str(tmp_path / "bookmarks"),
                 "bookmark_tags": "tag",
                 "bookmark_raindrop": True,

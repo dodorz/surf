@@ -397,7 +397,8 @@ def test_pdf_engine_launches_with_configured_browser(tmp_path, monkeypatch):
         def set_content(self, html):
             launched["html"] = html
 
-        def pdf(self, path, format):
+        def pdf(self, path, format=None, **kwargs):
+            launched["pdf_kwargs"] = {"format": format, **kwargs}
             pathlib.Path(path).write_bytes(b"%PDF-1.4 fake")
 
     class _Browser:
@@ -436,6 +437,8 @@ def test_pdf_engine_launches_with_configured_browser(tmp_path, monkeypatch):
     )
     assert launched["executable_path"] == str(binary)
     assert launched["headless"] is True
+    assert launched["pdf_kwargs"]["format"] == "A4"
+    assert launched["pdf_kwargs"]["prefer_css_page_size"] is True
     assert output.read_bytes().startswith(b"%PDF")
 
 

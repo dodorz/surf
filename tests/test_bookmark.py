@@ -23,7 +23,7 @@ def _make_config(tmp_path, **bookmark):
 def _args(**overrides):
     values = {
         "bookmark": False,
-        "raindrop": False,
+        "bookmark_site": None,
         "bookmark_format": None,
         "bookmark_dir": None,
         "bookmark_tags": None,
@@ -125,7 +125,7 @@ def test_raindrop_submission_posts_the_expected_payload(tmp_path, monkeypatch):
         return response
 
     monkeypatch.setattr(surf, "_requests_post_interruptibly", fake_post)
-    args = _args(raindrop=True, raindrop_token="tok", raindrop_collection="42", bookmark_tags="a,b")
+    args = _args(bookmark_site="raindrop", raindrop_token="tok", raindrop_collection="42", bookmark_tags="a,b")
     result = BookmarkHandler.add_bookmark(
         "https://example.com/page",
         config,
@@ -163,7 +163,7 @@ def test_raindrop_collection_can_be_resolved_by_name(tmp_path, monkeypatch):
 
     monkeypatch.setattr(surf, "_requests_get_interruptibly", fake_get)
     monkeypatch.setattr(surf, "_requests_post_interruptibly", fake_post)
-    args = _args(raindrop=True, raindrop_token="tok", raindrop_collection="reading")
+    args = _args(bookmark_site="raindrop", raindrop_token="tok", raindrop_collection="reading")
     result = BookmarkHandler.add_bookmark("https://example.com", config, args, title="Example")
     assert result["raindrop"] == "https://app.raindrop.io/my/7/item/5"
 
@@ -176,7 +176,7 @@ def test_raindrop_requires_a_token(tmp_path):
 
 def test_raindrop_does_not_write_a_local_file_unless_requested(tmp_path):
     config = _make_config(tmp_path, format="both", fetch_metadata="false", dir=str(tmp_path / "bookmarks"))
-    settings = _resolve_bookmark_settings(_args(raindrop=True), config)
+    settings = _resolve_bookmark_settings(_args(bookmark_site="raindrop"), config)
     assert settings["write_local"] is False
     assert settings["format"] == "none"
     assert settings["submit"] is True
@@ -208,7 +208,7 @@ def test_validate_bookmark_args_requires_raindrop_token(tmp_path):
     config = _make_config(tmp_path, format="none", fetch_metadata="false")
     parser = argparse.ArgumentParser(add_help=False)
     with pytest.raises(SystemExit) as exc:
-        surf._validate_bookmark_args(_args(raindrop=True), config, parser)
+        surf._validate_bookmark_args(_args(bookmark_site="raindrop"), config, parser)
     assert exc.value.code == 2
 
 
@@ -240,3 +240,9 @@ def test_legacy_bookmark_dir_key_still_works(tmp_path):
     config.set("Bookmark", "dir", str(tmp_path / "legacy-bookmarks"))
     settings = _resolve_bookmark_settings(_args(bookmark=True), config)
     assert settings["directory"] == str(tmp_path / "legacy-bookmarks")
+
+
+def test_unsupported_bookmark_site_is_rejected(tmp_path):
+    config = _make_config(tmp_path, fetch_metadata="false")
+    with pytest.raises(BookmarkError, match="Unsupported bookmark website"):
+        BookmarkHandler.submit_to_site("https://example.com", config, site="pinboard")

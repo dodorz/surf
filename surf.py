@@ -16896,7 +16896,11 @@ class OutputHandler:
                     raise
                 page = browser.new_page()
                 page.set_content(full_html)
-                page.pdf(path=filepath, format="A4")
+                page.pdf(
+                    path=filepath,
+                    format=OutputHandler._playwright_page_format(config),
+                    prefer_css_page_size=True,
+                )
                 browser.close()
             return True
         except PlaywrightNotInstalled as e:
@@ -16985,6 +16989,26 @@ class OutputHandler:
         "weasy": "weasyprint",
         "typst": "typst",
         "pandoc": "pandoc",
+    }
+
+    # [PDF] format accepts the usual paper names (A4, Letter, ...) and
+    # CSS-style sizes such as "210mm 297mm".
+    _PDF_PAGE_FORMATS = {
+        "a0": "A0", "a1": "A1", "a2": "A2", "a3": "A3", "a4": "A4", "a5": "A5", "a6": "A6",
+        "a0paper": "A0", "a1paper": "A1", "a2paper": "A2", "a3paper": "A3", "a4paper": "A4",
+        "a5paper": "A5", "a6paper": "A6",
+        "letter": "Letter", "us-letter": "Letter", "letterpaper": "Letter",
+        "legal": "Legal", "us-legal": "Legal", "legalpaper": "Legal",
+        "tabloid": "Tabloid", "us-tabloid": "Tabloid", "tabloidpaper": "Tabloid",
+        "ledger": "Ledger", "us-ledger": "Ledger", "ledgerpaper": "Ledger",
+    }
+    _PLAYWRIGHT_PAGE_FORMATS = {
+        "A0", "A1", "A2", "A3", "A4", "A5", "A6",
+        "Letter", "Legal", "Tabloid", "Ledger",
+    }
+    _TYPST_PAGE_PAPERS = {
+        "A0": "a0", "A1": "a1", "A2": "a2", "A3": "a3", "A4": "a4", "A5": "a5", "A6": "a6",
+        "Letter": "us-letter", "Legal": "us-legal", "Tabloid": "us-tabloid", "Ledger": "us-ledger",
     }
 
     # Markdown extensions used for the PDF body.  Without them tables and
@@ -17181,6 +17205,43 @@ class OutputHandler:
             if value not in (None, ""):
                 return (value or fallback or "").strip()
         return fallback
+
+    @staticmethod
+    def _pdf_page_format(config):
+        """Resolve ``[PDF] format`` into a paper name or CSS page size."""
+        raw = str(OutputHandler._pdf_option(config, "format", fallback="A4") or "").strip()
+        if not raw:
+            return "A4"
+        key = re.sub(r"\s+", "", raw).lower()
+        canonical = OutputHandler._PDF_PAGE_FORMATS.get(key)
+        if canonical:
+            return canonical
+        # Allow explicit CSS page sizes such as "210mm 297mm".
+        if re.match(
+            r"^\s*\d+(?:\.\d+)?(?:mm|cm|in|pt|px)?"
+            r"(?:\s+\d+(?:\.\d+)?(?:mm|cm|in|pt|px)?)?"
+            r"(?:\s+(?:portrait|landscape))?\s*$",
+            raw,
+            re.IGNORECASE,
+        ):
+            return raw
+        logger.warning("Unknown [PDF] format %r; using A4", raw)
+        return "A4"
+
+    @staticmethod
+    def _pdf_page_css(config):
+        """Return the @page rule used by the HTML-based PDF engines."""
+        return f"@page {{ size: {OutputHandler._pdf_page_format(config)}; margin: 16mm; }}"
+
+    @staticmethod
+    def _playwright_page_format(config):
+        page_format = OutputHandler._pdf_page_format(config)
+        return page_format if page_format in OutputHandler._PLAYWRIGHT_PAGE_FORMATS else "A4"
+
+    @staticmethod
+    def _typst_page_paper(config):
+        page_format = OutputHandler._pdf_page_format(config)
+        return OutputHandler._TYPST_PAGE_PAPERS.get(page_format, "a4")
 
     @staticmethod
     def _resolve_tool(config, config_key, env_var, default):
@@ -17405,7 +17466,7 @@ class OutputHandler:
         return blocks
 
     @staticmethod
-    def _html_to_typst(full_html):
+    def _html_to_typst(full_html, page_paper="a4"):
         """Convert the PDF HTML document into Typst markup.
 
         Only the constructs produced by ``markdown`` for Surf's own template are
@@ -17416,7 +17477,7 @@ class OutputHandler:
         fonts = ", ".join('"' + name + '"' for name in OutputHandler._TYPST_FONTS)
         preamble = "\n".join(
             (
-                '#set page(paper: "a4", margin: (x: 2cm, y: 2cm))',
+                f'#set page(paper: "{page_paper}", margin: (x: 2cm, y: 2cm))',
                 f"#set text(font: ({fonts}), size: 11pt)",
                 "#set par(leading: 0.85em)",
                 '#show link: set text(fill: rgb("#1a5fb4"))',
@@ -17541,7 +17602,11 @@ class OutputHandler:
                     logger.debug("typst: %d remote image(s) stored locally", saved)
                 source_path = os.path.join(temp_dir, "document.typ")
                 with open(source_path, "w", encoding="utf-8") as handle:
-                    handle.write(OutputHandler._html_to_typst(html))
+                    handle.write(
+                        OutputHandler._html_to_typst(
+                            html, OutputHandler._typst_page_paper(config)
+                        )
+                    )
                 compiled = os.path.join(temp_dir, "document.pdf")
                 command = [binary, "compile", "--root", temp_dir, source_path, compiled]
                 for font_dir in OutputHandler._typst_font_paths(config):
@@ -17600,6 +17665,16 @@ class OutputHandler:
             except ValueError as e:
                 logger.warning("Could not parse [PDF] pandoc_args (%s); ignoring them", e)
 
+        # LaTeX-based pandoc engines take the paper size through geometry; the
+        # HTML-based engines already see the @page rule in the document.
+        if pdf_engine in {"xelatex", "lualatex", "tectonic", "pdflatex"}:
+            geometry = {
+                "A4": "a4paper", "A3": "a3paper", "A5": "a5paper",
+                "Letter": "letterpaper", "Legal": "legalpaper", "Tabloid": "tabloidpaper",
+            }.get(OutputHandler._pdf_page_format(config))
+            if geometry:
+                extra_args.extend(["-V", f"geometry:{geometry}"])
+
         output_pdf = os.path.abspath(filepath)
         directory = os.path.dirname(output_pdf)
         if directory and not os.path.exists(directory):
@@ -17655,13 +17730,14 @@ class OutputHandler:
         html_body = markdown.markdown(
             md_content, extensions=list(OutputHandler._PDF_MARKDOWN_EXTENSIONS)
         )
+        pdf_page_css = OutputHandler._pdf_page_css(config)
         full_html = f"""
         <html>
         <head>
             <meta charset="utf-8">
             <title>{title}</title>
             <style>
-                @page {{ size: A4; margin: 16mm; }}
+                {pdf_page_css}
                 body {{ font-family: sans-serif; line-height: 1.6; padding: 2em; }}
                 h1, h2, h3 {{ color: #333; }}
                 pre {{ background: #f4f4f4; padding: 1em; white-space: pre-wrap; word-break: break-word; }}
@@ -18092,6 +18168,9 @@ class BookmarkHandler:
     RAINDROP_ENDPOINT = "https://api.raindrop.io/rest/v1/raindrop"
     RAINDROP_COLLECTIONS_ENDPOINT = "https://api.raindrop.io/rest/v1/collections"
     BOOKMARK_FORMATS = {"none", "url", "md", "both"}
+    # Bookmark websites are pluggable: add a provider here and a matching
+    # branch in submit_to_site. Raindrop is the only one for now.
+    SITE_PROVIDERS = {"raindrop"}
 
     @staticmethod
     def _split_tags(raw):
@@ -18385,6 +18464,29 @@ class BookmarkHandler:
         return "https://app.raindrop.io/"
 
     @staticmethod
+    def submit_to_site(url, config, site="raindrop", title=None, description=None, tags=None,
+                       token=None, collection=None, proxy_mode_override=None,
+                       custom_proxy_override=None):
+        """Submit a bookmark to the configured website provider."""
+        provider = str(site or "raindrop").strip().lower()
+        if provider == "raindrop":
+            return BookmarkHandler.submit_to_raindrop(
+                url,
+                config,
+                title=title,
+                description=description,
+                tags=tags,
+                token=token,
+                collection=collection,
+                proxy_mode_override=proxy_mode_override,
+                custom_proxy_override=custom_proxy_override,
+            )
+        raise BookmarkError(
+            f"Unsupported bookmark website: {provider} "
+            f"(supported: {', '.join(sorted(BookmarkHandler.SITE_PROVIDERS))})"
+        )
+
+    @staticmethod
     def add_bookmark(url, config, args=None, title=None, description=None, html_content=None,
                      proxy_mode_override=None, custom_proxy_override=None):
         """Write the configured local files and/or submit the URL to Raindrop.
@@ -18396,7 +18498,7 @@ class BookmarkHandler:
         target = BookmarkHandler._normalize_target(url)
         settings = _resolve_bookmark_settings(args, config)
         if not settings["write_local"] and not settings["submit"]:
-            raise BookmarkError("Nothing to bookmark: use --bookmark or --raindrop")
+            raise BookmarkError("Nothing to bookmark: enable a local bookmark file or a bookmark website")
         if settings["write_local"] and settings["format"] == "none" and not settings["submit"]:
             raise BookmarkError(
                 "Bookmark format is 'none' and no Raindrop submission was requested; "
@@ -18448,9 +18550,10 @@ class BookmarkHandler:
 
         raindrop_url = None
         if settings["submit"]:
-            raindrop_url = BookmarkHandler.submit_to_raindrop(
+            raindrop_url = BookmarkHandler.submit_to_site(
                 target,
                 config,
+                site=settings["site"],
                 title=title,
                 description=description,
                 tags=tags,
@@ -18496,7 +18599,7 @@ def _bookmark_requested(args):
     """Whether any bookmark-related CLI option was supplied."""
     names = (
         "bookmark",
-        "raindrop",
+        "bookmark_site",
         "bookmark_format",
         "bookmark_dir",
         "bookmark_tags",
@@ -18535,7 +18638,7 @@ def _resolve_bookmark_settings(args, config):
     """Merge CLI overrides with the bookmark configuration."""
     args = args or argparse.Namespace()
     bookmark_flag = bool(getattr(args, "bookmark", False))
-    raindrop_flag = bool(getattr(args, "raindrop", False))
+    site_flag = getattr(args, "bookmark_site", None)
     explicit_format = getattr(args, "bookmark_format", None)
     write_local = bookmark_flag or bool(explicit_format)
 
@@ -18554,7 +18657,7 @@ def _resolve_bookmark_settings(args, config):
     tags = BookmarkHandler._split_tags(
         getattr(args, "bookmark_tags", None) or config.get("Bookmark", "tags", fallback="")
     )
-    submit = raindrop_flag or _config_bool(config, "Bookmark", "raindrop")
+    submit = bool(site_flag) or _config_bool(config, "Bookmark", "raindrop")
     token = (
         getattr(args, "raindrop_token", None)
         or os.environ.get("SURF_RAINDROP_TOKEN")
@@ -18566,6 +18669,10 @@ def _resolve_bookmark_settings(args, config):
         or config.get("Bookmark", "raindrop_collection", fallback="0")
         or "0"
     ).strip()
+    site = str(site_flag or config.get("Bookmark", "site", fallback="raindrop") or "raindrop").strip().lower()
+    if site not in BookmarkHandler.SITE_PROVIDERS:
+        logger.warning("Ignoring unsupported [Bookmark] site '%s'; using raindrop", site)
+        site = "raindrop"
 
     return {
         "write_local": write_local,
@@ -18575,6 +18682,7 @@ def _resolve_bookmark_settings(args, config):
         "submit": bool(submit),
         "token": token,
         "collection": collection,
+        "site": site,
         "fetch_metadata": _config_bool(config, "Bookmark", "fetch_metadata", fallback=True),
     }
 
@@ -18590,14 +18698,14 @@ def _validate_bookmark_args(args, config, parser):
     has_local_action = bool(
         getattr(args, "bookmark", False)
         or getattr(args, "bookmark_format", None)
-        or getattr(args, "raindrop", False)
+        or getattr(args, "bookmark_site", None)
     )
     if (getattr(args, "bookmark_dir", None) or getattr(args, "bookmark_tags", None)) and not has_local_action:
-        parser.error("--bookmark-dir/--bookmark-tags require --bookmark, --bookmark-format, or --raindrop")
+        parser.error("--bookmark-dir/--bookmark-tags require --bookmark, --bookmark-format, or --bookmark-site")
     if (getattr(args, "raindrop_token", None) or getattr(args, "raindrop_collection", None)) and not getattr(
-        args, "raindrop", False
+        args, "bookmark_site", None
     ):
-        parser.error("--raindrop-token/--raindrop-collection require --raindrop")
+        parser.error("--raindrop-token/--raindrop-collection require --bookmark-site")
 
     settings = _resolve_bookmark_settings(args, config)
     if settings["submit"] and not settings["token"]:
@@ -18606,9 +18714,12 @@ def _validate_bookmark_args(args, config, parser):
             "SURF_RAINDROP_TOKEN, or --raindrop-token"
         )
     if not settings["write_local"] and not settings["submit"]:
-        parser.error("Nothing to bookmark: pass --bookmark to write a file or --raindrop to submit")
+        parser.error(
+            "Nothing to bookmark: pass --bookmark to write a file, "
+            "--bookmark-site to submit, or both"
+        )
     if settings["write_local"] and settings["format"] == "none" and not settings["submit"]:
-        parser.error("Bookmark format 'none' with no Raindrop submission would do nothing")
+        parser.error("Bookmark format 'none' with no bookmark website submission would do nothing")
 
 
 def _print_bookmark_result(result):
@@ -20470,9 +20581,9 @@ examples:
   bookmarks
     surf --bookmark https://example.com        write a .url bookmark file only
     surf --bookmark --bookmark-format md      write a Markdown bookmark file only
-    surf --raindrop https://example.com       submit the URL to Raindrop only
-    surf --bookmark --raindrop https://example.com
-                                              write a .url file and submit to Raindrop
+    surf --bookmark-site https://example.com  submit to a bookmark website (raindrop)
+    surf --bookmark --bookmark-site https://example.com
+                                              write a .url file and submit to raindrop
     surf -h --bookmark https://example.com    save HTML, then also bookmark the URL
 
   local input
@@ -20578,9 +20689,9 @@ Exit status is 0 on success and non-zero when the input could not be processed.
     group.add_argument(
         "--bookmark",
         action="store_true",
-        help="Write a local bookmark file for the URL (format from --bookmark-format or "
-        "[Bookmark] format). Without an output format flag this bookmarks the URL only "
-        "and does not convert the page.",
+        help="Write a local bookmark file for the URL (independent of --bookmark-site; format "
+        "from --bookmark-format or [Bookmark] format). Without an output format flag this "
+        "bookmarks the URL only and does not convert the page.",
     )
     group.add_argument(
         "--bookmark-format",
@@ -20600,10 +20711,14 @@ Exit status is 0 on success and non-zero when the input could not be processed.
         "(default: [Bookmark] tags)",
     )
     group.add_argument(
-        "--raindrop",
-        action="store_true",
-        help="Submit the URL to Raindrop (implies bookmarking; needs [Bookmark] "
-        "raindrop_token, SURF_RAINDROP_TOKEN, or --raindrop-token)",
+        "--bookmark-site",
+        nargs="?",
+        const="raindrop",
+        choices=sorted(BookmarkHandler.SITE_PROVIDERS),
+        metavar="SITE",
+        help="Save the URL to a bookmark website only (default: raindrop; no local "
+        "bookmark file unless --bookmark is also given). Raindrop needs [Bookmark] "
+        "raindrop_token, SURF_RAINDROP_TOKEN, or --raindrop-token.",
     )
     group.add_argument(
         "--raindrop-token",

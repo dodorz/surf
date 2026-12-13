@@ -306,3 +306,25 @@ def test_pdf_engine_chain_reads_the_pdf_section(tmp_path):
     config.set("PDF", "pdf_engine", "")
     config.set("Output", "pdf_engine", "pandoc")
     assert OutputHandler._pdf_engine_chain(config) == ["pandoc"]
+
+
+def test_pdf_page_format_reads_the_pdf_section(tmp_path):
+    config = surf.Config(str(tmp_path / "config.ini"))
+    assert OutputHandler._pdf_page_format(config) == "A4"
+    assert "size: A4" in OutputHandler._pdf_page_css(config)
+
+    config.set("PDF", "format", "letter")
+    assert OutputHandler._pdf_page_format(config) == "Letter"
+    assert OutputHandler._playwright_page_format(config) == "Letter"
+    assert "size: Letter" in OutputHandler._pdf_page_css(config)
+
+    config.set("PDF", "format", "210mm 297mm")
+    assert OutputHandler._pdf_page_format(config) == "210mm 297mm"
+    assert "size: 210mm 297mm" in OutputHandler._pdf_page_css(config)
+
+
+def test_unknown_pdf_page_format_falls_back_to_a4(tmp_path, caplog):
+    config = surf.Config(str(tmp_path / "config.ini"))
+    config.set("PDF", "format", "A4-ish")
+    with caplog.at_level("WARNING"):
+        assert OutputHandler._pdf_page_format(config) == "A4"

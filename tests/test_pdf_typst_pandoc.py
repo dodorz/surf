@@ -349,3 +349,10 @@ def test_pdf_tool_options_prefer_the_pdf_section(tmp_path):
 
     config.set("PDF", "typst_executable", "")
     assert OutputHandler._pdf_option(config, "typst_executable") == "/output/typst"
+
+
+def test_typst_page_paper_follows_the_pdf_format(tmp_path):
+    config = surf.Config(str(tmp_path / "config.ini"))
+    config.set("PDF", "format", "Letter")
+    assert OutputHandler._typst_page_paper(config) == "us-letter"
+    assert '#set page(paper: "us-letter"' in OutputHandler._html_to_typst(SAMPLE_HTML, "us-letter")

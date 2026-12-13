@@ -267,6 +267,7 @@ PDF 由文档的 HTML 渲染而来，因此并不强制需要浏览器。`[PDF] 
 ```ini
 [PDF]
 engine = auto              ; playwright, chrome, weasyprint, typst, pandoc
+format = A4                ; A0-A6、Letter、Legal、Tabloid、Ledger，或 "210mm 297mm"
 typst_executable = typst   ; 环境变量: SURF_TYPST_EXECUTABLE
 typst_fonts =              ; 追加字体目录，逗号或 ':' 分隔
 pandoc_executable = pandoc ; 环境变量: SURF_PANDOC_EXECUTABLE
@@ -274,7 +275,7 @@ pandoc_pdf_engine =        ; 留空 = 自动探测
 pandoc_args =              ; 例如 --toc -V CJKmainfont="Noto Serif CJK SC"
 ```
 
-引擎可用逗号列表挑选或排序，例如 `engine = typst,weasyprint`。Chrome 会自动探测，也可以用 `[Browser] chrome_executable` / `SURF_CHROME_EXECUTABLE` 指定。CommonMark 表格与围栏代码块可以正确渲染；中文只要系统装了任一 CJK 字体即可。
+引擎可用逗号列表挑选或排序，例如 `engine = typst,weasyprint`。`format` 设置所有引擎的纸张尺寸：`A4`、`Letter`、`Legal`、`Tabloid`、`Ledger` 等名称，或 `210mm 297mm` 这样的 CSS 尺寸。HTML 系引擎会得到对应的 `@page` 规则，Playwright 通过 `page.pdf(format=...)` 接收，typst 会映射到自己的纸张名。Chrome 会自动探测，也可以用 `[Browser] chrome_executable` / `SURF_CHROME_EXECUTABLE` 指定。CommonMark 表格与围栏代码块可以正确渲染；中文只要系统装了任一 CJK 字体即可。
 
 ### 音频与朗读
 
@@ -305,21 +306,23 @@ uv run surf "https://example.com" -P
 uv run surf --bookmark "https://example.com"                     # 只写 .url 文件
 uv run surf --bookmark --bookmark-format md "https://example.com"  # 写 Markdown 书签
 uv run surf --bookmark --bookmark-format both "https://example.com"
-uv run surf --raindrop "https://example.com"                     # 只提交 Raindrop
-uv run surf --bookmark --raindrop "https://example.com"          # 文件 + Raindrop
+uv run surf --bookmark-site "https://example.com"                     # 只提交 Raindrop
+uv run surf --bookmark --bookmark-site "https://example.com"          # 文件 + Raindrop
 uv run surf -h --bookmark "https://example.com"                  # 先存 HTML，再加书签
 ```
+
+本地书签文件和书签网站是两个独立开关：`--bookmark` 只写文件，`--bookmark-site` 只提交网站，两个都传则两者都做。`[Bookmark] format = none` 关闭本地文件，`[Bookmark] raindrop = false` 关闭网站提交。
 
 本地书签格式由 `[Bookmark] format` 决定（`url`、`md`、`both` 或 `none`）。`.url` 是标准的 Internet Shortcut 文件（`[InternetShortcut]` + `URL=`）；Markdown 书签复用 Surf 的 front matter（`title`、`source`、`created`、`updated`、`tags`），正文是一条链接和页面描述。文件存到 `[Output] bookmark_dir`，也可以用 `--bookmark-dir` 指定。
 
 Raindrop 提交走 Raindrop REST API，需要先在 <https://app.raindrop.io/settings/integrations> 生成 token：
 
 ```bash
-uv run surf --raindrop --raindrop-token YOUR_TOKEN "https://example.com"
-uv run surf --raindrop --raindrop-collection Reading "https://example.com"
+uv run surf --bookmark-site --raindrop-token YOUR_TOKEN "https://example.com"
+uv run surf --bookmark-site --raindrop-collection Reading "https://example.com"
 ```
 
-收藏集可以是数字 id，也可以是名称（大小写不敏感，`0` 表示 Unsorted）。标签来自 `--bookmark-tags` / `[Bookmark] tags`；两者都没设时使用页面 keywords。`[Bookmark] raindrop = true` 时，每次 `--bookmark` 也会提交 Raindrop。token 也可通过环境变量 `SURF_RAINDROP_TOKEN` 提供。
+收藏集可以是数字 id，也可以是名称（大小写不敏感，`0` 表示 Unsorted）。标签来自 `--bookmark-tags` / `[Bookmark] tags`；两者都没设时使用页面 keywords。`[Bookmark] site = raindrop` 选择书签网站提供方，目前仅支持 Raindrop，其余留待扩展。`[Bookmark] raindrop = true` 时，每次 `--bookmark` 也会提交 Raindrop。token 也可通过环境变量 `SURF_RAINDROP_TOKEN` 提供。
 
 书签参数与显式输出格式（`-f md`、`-h`、`-p`、`-a`、`-P`、`-o`）同时使用时，会先完成正常转换，再对最终解析出的源 URL 加书签。
 
@@ -613,7 +616,7 @@ uv run python surf_web.py --host 0.0.0.0 --root /surf
 - **预览。** 生成结果卡片，可以先读内容再逐份选择格式保存。搜索模式下这个按钮变成 *搜索*，列出条目供勾选。
 - **全文保存。** 即使文字里含 URL 也整段保留，直接当帖子保存——"这是我自己写的笔记，别去抓"的快捷方式。它是一次性模式：下一次按「保存」会回到正常链接行为。
 - **每份文档一张卡片。** 卡片上有可编辑的保存目录和文件名，然后是格式按钮（MD / HTML / PDF / 音频 / Pastebin / 书签），同一份结果不用重新抓取就能导出成任意格式。*朗读* 按钮当场生成语音。
-- **书签。** 选择「书签」格式会按 `[Output] bookmark_dir` 生成 `.url` 和/或 Markdown 书签文件；勾选「同时提交到 Raindrop」时还会把源 URL 提交到 Raindrop。书签选项在输出面板里：文件格式、目录、标签和 Raindrop 开关。提交 Raindrop 需要配置 `[Bookmark] raindrop_token` 或 `SURF_RAINDROP_TOKEN`；书签保存不会生成文档，也不会跑翻译。
+- **书签。** 「书签」格式有两个独立开关：「保存书签文件」按 `[Output] bookmark_dir` 生成 `.url` 和/或 Markdown 文件；「保存到书签网站」把源 URL 提交到 Raindrop。两者可以只开一个。书签选项在输出面板里：文件格式、目录、标签和两个开关。提交 Raindrop 需要配置 `[Bookmark] raindrop_token` 或 `SURF_RAINDROP_TOKEN`；书签保存不会生成文档，也不会跑翻译。
 - **三个预览页签。** Markdown、HTML 和原始提取文本并排。
 - **合并卡片。** 一次运行产生多份结果时，会多出一张卡片把它们合并成一个 Markdown/HTML/PDF/音频文档。
 - **实时翻译。** 开启翻译时卡片先显示原文，后台翻译任务完成后原地刷新。
@@ -688,6 +691,7 @@ html_inline = false                 ; --html-inline 的默认值
 
 [PDF]
 engine = auto                       ; playwright, chrome, weasyprint, typst, pandoc
+format = A4                         ; A0-A6、Letter、Legal、Tabloid、Ledger，或 "210mm 297mm"
 typst_executable = typst            ; 环境变量: SURF_TYPST_EXECUTABLE
 typst_fonts =                       ; 追加字体目录
 pandoc_executable = pandoc          ; 环境变量: SURF_PANDOC_EXECUTABLE
@@ -729,9 +733,10 @@ max_images = 20                     ; 0 表示不限制；--ocr-max-images 可�
 
 [Bookmark]
 format = url                        ; none、url、md、both
+site = raindrop                     ; 书签网站提供方（目前仅 raindrop）
 ; fetch_metadata = true            ; 尽力抓取标题/描述
 ; tags = reading, science
-raindrop = false                    ; 每次 --bookmark 都提交 Raindrop
+raindrop = false                    ; 每次 --bookmark 都提交书签网站
 raindrop_token =                    ; 环境变量：SURF_RAINDROP_TOKEN
 raindrop_collection = 0             ; id、名称，或 0（Unsorted）
 
@@ -773,7 +778,7 @@ api_dev_key = your_pastebin_api_key_here
 | `--bookmark-format {none,url,md,both}` | 书签文件格式（默认 `[Bookmark] format`） |
 | `--bookmark-dir DIR` | 书签文件目录 |
 | `--bookmark-tags TAGS` | 逗号分隔的标签，用于 Markdown 书签和 Raindrop |
-| `--raindrop` | 把链接提交到 Raindrop |
+| `--bookmark-site [SITE]` | 保存到书签网站（默认 `raindrop`） |
 | `--raindrop-token TOKEN` | Raindrop API token（或 `SURF_RAINDROP_TOKEN`） |
 | `--raindrop-collection ID\|NAME` | Raindrop 收藏集（`0` = Unsorted） |
 
