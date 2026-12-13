@@ -13,7 +13,10 @@ def _make_config(tmp_path, **bookmark):
     config = Config(str(tmp_path / "missing-config.ini"))
     if bookmark:
         for key, value in bookmark.items():
-            config.set("Bookmark", key, value)
+            if key in {"dir", "bookmark_dir"}:
+                config.set("Output", "bookmark_dir", value)
+            else:
+                config.set("Bookmark", key, value)
     return config
 
 
@@ -230,3 +233,10 @@ def test_run_bookmark_only_uses_fetched_metadata(tmp_path, monkeypatch):
     content = Path(result["files"][0]).read_text(encoding="utf-8")
     assert "title: Fetched title" in content
     assert "> Fetched desc" in content
+
+
+def test_legacy_bookmark_dir_key_still_works(tmp_path):
+    config = _make_config(tmp_path, format="url", fetch_metadata="false")
+    config.set("Bookmark", "dir", str(tmp_path / "legacy-bookmarks"))
+    settings = _resolve_bookmark_settings(_args(bookmark=True), config)
+    assert settings["directory"] == str(tmp_path / "legacy-bookmarks")

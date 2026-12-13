@@ -291,3 +291,18 @@ def test_inline_remote_images_keeps_url_when_download_fails():
 def test_inline_remote_images_noop_without_images():
     html = "<html><body><p>no images</p></body></html>"
     assert OutputHandler._inline_remote_images(html, _Config(".")) == html
+
+
+def test_pdf_engine_chain_reads_the_pdf_section(tmp_path):
+    config = surf.Config(str(tmp_path / "config.ini"))
+    config.set("PDF", "engine", "typst,weasyprint")
+    assert OutputHandler._pdf_engine_chain(config) == ["typst", "weasyprint"]
+
+    # Legacy keys keep working: [PDF] pdf_engine, then [Output] pdf_engine.
+    config.set("PDF", "engine", "")
+    config.set("PDF", "pdf_engine", "chrome")
+    assert OutputHandler._pdf_engine_chain(config) == ["chrome"]
+
+    config.set("PDF", "pdf_engine", "")
+    config.set("Output", "pdf_engine", "pandoc")
+    assert OutputHandler._pdf_engine_chain(config) == ["pandoc"]

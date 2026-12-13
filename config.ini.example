@@ -6,28 +6,8 @@ target_language = zh-cn
 md_dir = ./notes
 ; Directory to save PDF files (default: current directory)
 pdf_dir = ./pdf
-; PDF rendering engine chain, tried in order until one produces a PDF.
-; auto = playwright, chrome, weasyprint, typst, pandoc
-; Values: auto, playwright, chrome (chromium), weasyprint, typst, pandoc;
-;   combine with commas, e.g. pdf_engine = typst,weasyprint
-; playwright needs `uv sync --extra browser` + `uv run playwright install chromium`
-;   (bare Linux servers: add --with-deps for libgtk-3 and friends);
-; chrome uses a local Chrome/Chromium/Edge binary (see [Browser] chrome_executable);
-; weasyprint needs `uv sync --extra pdf` and needs no browser at all;
-; typst and pandoc are external binaries (see the options below).
-pdf_engine = auto
-; Typst binary name or path (env override: SURF_TYPST_EXECUTABLE)
-typst_executable = typst
-; Extra font directories for typst, comma or ':' separated. Typst falls back
-; through a built-in CJK font list, so CJK works when such a font is installed.
-typst_fonts =
-; pandoc binary name or path (env override: SURF_PANDOC_EXECUTABLE)
-pandoc_executable = pandoc
-; PDF engine pandoc should drive; empty = auto-detect (typst, weasyprint,
-; xelatex, lualatex, tectonic, pdflatex)
-pandoc_pdf_engine =
-; Extra pandoc arguments, e.g. --toc -V CJKmainfont="Noto Serif CJK SC"
-pandoc_args =
+; Directory to save bookmark files (default: ./bookmarks)
+bookmark_dir = ./bookmarks
 ; Directory to save Audio files (default: current directory)
 audio_dir = ./auido
 ; Directory to save HTML files (default: current directory)
@@ -42,13 +22,35 @@ no_front_matter = false
 ; (CLI --html-inline and the Web UI checkbox can force it on per run)
 html_inline = false
 
+[PDF]
+; PDF rendering engine chain, tried in order until one produces a PDF.
+; auto = playwright, chrome, weasyprint, typst, pandoc
+; Values: auto, playwright, chrome (chromium), weasyprint, typst, pandoc;
+;   combine with commas, e.g. engine = typst,weasyprint
+; playwright needs `uv sync --extra browser` + `uv run playwright install chromium`
+;   (bare Linux servers: add --with-deps for libgtk-3 and friends);
+; chrome uses a local Chrome/Chromium/Edge binary (see [Browser] chrome_executable);
+; weasyprint needs `uv sync --extra pdf` and needs no browser at all;
+; typst and pandoc are external binaries (see the options below).
+engine = auto
+; Typst binary name or path (env override: SURF_TYPST_EXECUTABLE)
+typst_executable = typst
+; Extra font directories for typst, comma or ':' separated. Typst falls back
+; through a built-in CJK font list, so CJK works when such a font is installed.
+typst_fonts =
+; pandoc binary name or path (env override: SURF_PANDOC_EXECUTABLE)
+pandoc_executable = pandoc
+; PDF engine pandoc should drive; empty = auto-detect (typst, weasyprint,
+; xelatex, lualatex, tectonic, pdflatex)
+pandoc_pdf_engine =
+; Extra pandoc arguments, e.g. --toc -V CJKmainfont="Noto Serif CJK SC"
+pandoc_args =
+
 [Bookmark]
 ; Local bookmark files written by --bookmark (CLI) and the Web UI 书签 format.
 ; Format: none = no local file, url = .url Internet Shortcut, md = Markdown
 ; link, both = write both
 format = url
-; Directory for bookmark files (created on demand)
-dir = ./bookmarks
 ; Fetch the page title and description for bookmarks over plain HTTP
 fetch_metadata = true
 ; Tags for bookmark files and Raindrop items, comma-separated

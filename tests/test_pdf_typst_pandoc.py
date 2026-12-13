@@ -339,3 +339,13 @@ def test_generate_pdf_reaches_typst_after_browser_engines(tmp_path, monkeypatch)
         "Title", "# Body", _Config(tmp_path), output_path=str(tmp_path / "out.pdf")
     )
     assert calls == ["playwright", "chrome", "weasyprint", "typst"]
+
+
+def test_pdf_tool_options_prefer_the_pdf_section(tmp_path):
+    config = surf.Config(str(tmp_path / "config.ini"))
+    config.set("PDF", "typst_executable", "/pdf/typst")
+    config.set("Output", "typst_executable", "/output/typst")
+    assert OutputHandler._pdf_option(config, "typst_executable") == "/pdf/typst"
+
+    config.set("PDF", "typst_executable", "")
+    assert OutputHandler._pdf_option(config, "typst_executable") == "/output/typst"

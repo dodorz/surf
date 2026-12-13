@@ -87,6 +87,7 @@ from surf import (
     _get_version,
     logger,
     _process_fetched_content,
+    _resolve_bookmark_directory,
     _save_failed_url_note,
     _translate_markdown_document,
     build_search_filename_prefix,
@@ -3182,7 +3183,7 @@ def get_web_ui_context(config):
     ).strip().lower()
     if default_bookmark_format not in {"none", "url", "md", "both"}:
         default_bookmark_format = "url"
-    default_bookmark_dir = config.get_path("Bookmark", "dir", fallback="bookmarks")
+    default_bookmark_dir = _resolve_bookmark_directory(config)
     default_bookmark_raindrop = _config_bool(config, "Bookmark", "raindrop")
     default_bookmark_tags = (config.get("Bookmark", "tags", fallback="") or "").strip()
 
@@ -3530,7 +3531,7 @@ def _run_web_save_job(job_id):
             "html": config.get_path("Output", "html_dir", fallback="web"),
             "pdf": config.get_path("Output", "pdf_dir", fallback="pdf"),
             "audio": config.get_path("Output", "audio_dir", fallback="audio"),
-            "bookmark": config.get_path("Bookmark", "dir", fallback="bookmarks"),
+            "bookmark": _resolve_bookmark_directory(config),
         }
 
         # Publishing to Pastebin does not write local files.
@@ -4108,7 +4109,7 @@ def _process_web_request(data, translate_sync=False):
         "html": config.get_path("Output", "html_dir", fallback="web"),
         "pdf": config.get_path("Output", "pdf_dir", fallback="pdf"),
         "audio": config.get_path("Output", "audio_dir", fallback="audio"),
-        "bookmark": config.get_path("Bookmark", "dir", fallback="bookmarks"),
+        "bookmark": _resolve_bookmark_directory(config),
     }
     defaultSaveTitle = build_default_filename_stem(
         title,
@@ -4329,7 +4330,7 @@ def save_file():
         "html": config.get_path("Output", "html_dir", fallback="web"),
         "pdf": config.get_path("Output", "pdf_dir", fallback="pdf"),
         "audio": config.get_path("Output", "audio_dir", fallback="audio"),
-        "bookmark": config.get_path("Bookmark", "dir", fallback="bookmarks"),
+        "bookmark": _resolve_bookmark_directory(config),
     }
 
     # Use user-specified directory or default; publishing writes no local files.

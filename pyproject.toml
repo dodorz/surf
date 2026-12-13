@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "surf"
-version = "1.3.0.287"
+version = "1.3.0.288"
 description = "Turn a web page, local file, or search query into clean Markdown, HTML, PDF, audio, or a Pastebin post"
 readme = "README.md"
 license = {text = "MIT"}
@@ -71,7 +71,7 @@ browser = [
     "playwright",
 ]
 
-# Optional browser-less PDF rendering: `[Output] pdf_engine = weasyprint`
+# Optional browser-less PDF rendering: `[PDF] engine = weasyprint`
 # renders Markdown-derived HTML without any browser. Needs the system
 # Pango/libgdk-pixbuf libraries (see the WeasyPrint installation notes).
 pdf = [

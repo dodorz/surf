@@ -9,7 +9,10 @@ from surf import Config
 def _make_config(tmp_path, **bookmark):
     config = Config(str(tmp_path / "missing-config.ini"))
     for key, value in bookmark.items():
-        config.set("Bookmark", key, value)
+        if key in {"dir", "bookmark_dir"}:
+            config.set("Output", "bookmark_dir", value)
+        else:
+            config.set("Bookmark", key, value)
     return config
 
 

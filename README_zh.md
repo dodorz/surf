@@ -55,7 +55,7 @@ Chrome/Chromium 命令行、WeasyPrint、typst 或 pandoc 渲染 PDF。只有下
 | `--login 站点`（以及由它产出的 `--export-auth`） | 交互式登录要开一个**有头**浏览器窗口（Obscura 只有无头模式），由人手动输入账号、过 CAPTCHA |
 | 知乎 | 它的 `zse-ck` 挑战在无头 Obscura 会话里永远过不去，兜底会主动切到可见的 Playwright 窗口——即使 `[Browser] backend = obscura` 也会发生 |
 | `[Browser] backend = playwright`、`-B playwright` 或 `[Browser] obscura_fetch = playwright` | 你显式要求用 Playwright 而不是 Obscura 原生 CDP。此时特殊站点处理器（小红书、微信公众号、NCPSSD、GitHub README、Wikipedia、Twitter/X thread、archive.today）也会走 Playwright |
-| `[Output] pdf_engine = playwright`，或 `auto` 且本机没有 Chrome/Chromium 二进制 | 用 Playwright 的 Chromium 渲染文档（`page.pdf`） |
+| `[PDF] engine = playwright`，或 `auto` 且本机没有 Chrome/Chromium 二进制 | 用 Playwright 的 Chromium 渲染文档（`page.pdf`） |
 | archive.today 的可见 CAPTCHA 窗口 | 这是最后一层兜底窗口，由 Playwright 打开；没有桌面会话时 Surf 直接跳过并报错 |
 
 不需要它的场景：普通与动态页面抓取（Obscura 原生 CDP 客户端）、付费墙快照
@@ -254,7 +254,7 @@ uv run surf "https://example.com" -h --html-inline     # 自包含单文件
 
 ### PDF
 
-PDF 由文档的 HTML 渲染而来，因此并不强制需要浏览器。`[Output] pdf_engine` 引擎链按顺序尝试：
+PDF 由文档的 HTML 渲染而来，因此并不强制需要浏览器。`[PDF] engine` 引擎链按顺序尝试：
 
 | 引擎 | 使用什么 | 依赖 |
 | --- | --- | --- |
@@ -265,8 +265,8 @@ PDF 由文档的 HTML 渲染而来，因此并不强制需要浏览器。`[Outpu
 | `pandoc` | 把 HTML 交给 `pandoc`，由它驱动 typst/weasyprint/xelatex… | `pandoc` 加一个引擎 |
 
 ```ini
-[Output]
-pdf_engine = auto          ; playwright, chrome, weasyprint, typst, pandoc
+[PDF]
+engine = auto              ; playwright, chrome, weasyprint, typst, pandoc
 typst_executable = typst   ; 环境变量: SURF_TYPST_EXECUTABLE
 typst_fonts =              ; 追加字体目录，逗号或 ':' 分隔
 pandoc_executable = pandoc ; 环境变量: SURF_PANDOC_EXECUTABLE
@@ -274,7 +274,7 @@ pandoc_pdf_engine =        ; 留空 = 自动探测
 pandoc_args =              ; 例如 --toc -V CJKmainfont="Noto Serif CJK SC"
 ```
 
-引擎可用逗号列表挑选或排序，例如 `pdf_engine = typst,weasyprint`。Chrome 会自动探测，也可以用 `[Browser] chrome_executable` / `SURF_CHROME_EXECUTABLE` 指定。CommonMark 表格与围栏代码块可以正确渲染；中文只要系统装了任一 CJK 字体即可。
+引擎可用逗号列表挑选或排序，例如 `engine = typst,weasyprint`。Chrome 会自动探测，也可以用 `[Browser] chrome_executable` / `SURF_CHROME_EXECUTABLE` 指定。CommonMark 表格与围栏代码块可以正确渲染；中文只要系统装了任一 CJK 字体即可。
 
 ### 音频与朗读
 
@@ -310,7 +310,7 @@ uv run surf --bookmark --raindrop "https://example.com"          # 文件 + Rain
 uv run surf -h --bookmark "https://example.com"                  # 先存 HTML，再加书签
 ```
 
-本地书签格式由 `[Bookmark] format` 决定（`url`、`md`、`both` 或 `none`）。`.url` 是标准的 Internet Shortcut 文件（`[InternetShortcut]` + `URL=`）；Markdown 书签复用 Surf 的 front matter（`title`、`source`、`created`、`updated`、`tags`），正文是一条链接和页面描述。文件存到 `[Bookmark] dir`，也可以用 `--bookmark-dir` 指定。
+本地书签格式由 `[Bookmark] format` 决定（`url`、`md`、`both` 或 `none`）。`.url` 是标准的 Internet Shortcut 文件（`[InternetShortcut]` + `URL=`）；Markdown 书签复用 Surf 的 front matter（`title`、`source`、`created`、`updated`、`tags`），正文是一条链接和页面描述。文件存到 `[Output] bookmark_dir`，也可以用 `--bookmark-dir` 指定。
 
 Raindrop 提交走 Raindrop REST API，需要先在 <https://app.raindrop.io/settings/integrations> 生成 token：
 
@@ -613,7 +613,7 @@ uv run python surf_web.py --host 0.0.0.0 --root /surf
 - **预览。** 生成结果卡片，可以先读内容再逐份选择格式保存。搜索模式下这个按钮变成 *搜索*，列出条目供勾选。
 - **全文保存。** 即使文字里含 URL 也整段保留，直接当帖子保存——"这是我自己写的笔记，别去抓"的快捷方式。它是一次性模式：下一次按「保存」会回到正常链接行为。
 - **每份文档一张卡片。** 卡片上有可编辑的保存目录和文件名，然后是格式按钮（MD / HTML / PDF / 音频 / Pastebin / 书签），同一份结果不用重新抓取就能导出成任意格式。*朗读* 按钮当场生成语音。
-- **书签。** 选择「书签」格式会按 `[Bookmark] dir` 生成 `.url` 和/或 Markdown 书签文件；勾选「同时提交到 Raindrop」时还会把源 URL 提交到 Raindrop。书签选项在输出面板里：文件格式、目录、标签和 Raindrop 开关。提交 Raindrop 需要配置 `[Bookmark] raindrop_token` 或 `SURF_RAINDROP_TOKEN`；书签保存不会生成文档，也不会跑翻译。
+- **书签。** 选择「书签」格式会按 `[Output] bookmark_dir` 生成 `.url` 和/或 Markdown 书签文件；勾选「同时提交到 Raindrop」时还会把源 URL 提交到 Raindrop。书签选项在输出面板里：文件格式、目录、标签和 Raindrop 开关。提交 Raindrop 需要配置 `[Bookmark] raindrop_token` 或 `SURF_RAINDROP_TOKEN`；书签保存不会生成文档，也不会跑翻译。
 - **三个预览页签。** Markdown、HTML 和原始提取文本并排。
 - **合并卡片。** 一次运行产生多份结果时，会多出一张卡片把它们合并成一个 Markdown/HTML/PDF/音频文档。
 - **实时翻译。** 开启翻译时卡片先显示原文，后台翻译任务完成后原地刷新。
@@ -679,12 +679,20 @@ model = gpt-3.5-turbo
 target_language = zh-cn             ; 翻译目标语言
 md_dir = ./notes
 pdf_dir = ./pdf
+bookmark_dir = ./bookmarks           ; 书签文件（按需创建）
 html_dir = ./web
 audio_dir = ./audio
-pdf_engine = auto                   ; playwright, chrome, weasyprint, typst, pandoc
 archive = false                     ; --archive 的默认值
 no_front_matter = false             ; --no-front-matter 的默认值
 html_inline = false                 ; --html-inline 的默认值
+
+[PDF]
+engine = auto                       ; playwright, chrome, weasyprint, typst, pandoc
+typst_executable = typst            ; 环境变量: SURF_TYPST_EXECUTABLE
+typst_fonts =                       ; 追加字体目录
+pandoc_executable = pandoc          ; 环境变量: SURF_PANDOC_EXECUTABLE
+pandoc_pdf_engine =                 ; 留空 = 自动探测
+pandoc_args =                       ; 例如 --toc -V CJKmainfont="Noto Serif CJK SC"
 
 [Content]
 extractor = auto                    ; auto, readability, trafilatura, raw
@@ -721,7 +729,6 @@ max_images = 20                     ; 0 表示不限制；--ocr-max-images 可�
 
 [Bookmark]
 format = url                        ; none、url、md、both
-; dir = ./bookmarks                ; 按需创建
 ; fetch_metadata = true            ; 尽力抓取标题/描述
 ; tags = reading, science
 raindrop = false                    ; 每次 --bookmark 都提交 Raindrop

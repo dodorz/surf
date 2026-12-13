@@ -17006,15 +17006,22 @@ class OutputHandler:
 
     @staticmethod
     def _pdf_engine_chain(config):
-        """Resolve ``[Output] pdf_engine`` into an ordered list of engine names.
+        """Resolve ``[PDF] engine`` into an ordered list of engine names.
 
         ``auto`` (default) expands to the built-in chain.  An explicit value may
         be one engine or a comma/space separated chain, e.g.
-        ``weasyprint,chrome``.
+        ``weasyprint,chrome``.  Legacy configs keep working: a ``pdf_engine``
+        key in ``[PDF]`` or ``[Output]`` is used when ``[PDF] engine`` is empty.
         """
         raw = ""
         has_section = getattr(config, "has_section", lambda _name: False)
-        if has_section("Output"):
+        if has_section("PDF"):
+            raw = (
+                config.get("PDF", "engine", fallback=None)
+                or config.get("PDF", "pdf_engine", fallback=None)
+                or ""
+            ).strip().lower()
+        if not raw and has_section("Output"):
             raw = (config.get("Output", "pdf_engine", fallback="auto") or "auto").strip().lower()
 
         if not raw or raw == "auto":
@@ -17026,7 +17033,7 @@ class OutputHandler:
                 continue
             engine = OutputHandler._PDF_ENGINE_ALIASES.get(part)
             if not engine:
-                logger.warning("Unknown [Output] pdf_engine value %r; ignoring it", part)
+                logger.warning("Unknown [PDF] engine value %r; ignoring it", part)
                 continue
             if engine not in chain:
                 chain.append(engine)
@@ -17146,7 +17153,7 @@ class OutputHandler:
             reason = (str(e).splitlines() or [type(e).__name__])[0].strip()
             logger.warning(
                 "WeasyPrint is unusable (%s); install libpango/libgdk-pixbuf or pick another "
-                "[Output] pdf_engine",
+                "[PDF] engine",
                 reason,
             )
             return False
@@ -17162,12 +17169,17 @@ class OutputHandler:
     # ---------------------------------------------------------------- tools
 
     @staticmethod
-    def _output_option(config, key, fallback=""):
-        """Read a string from the ``[Output]`` section, tolerating fake configs."""
+    def _pdf_option(config, key, fallback=""):
+        """Read a PDF setting from ``[PDF]`` with a legacy ``[Output]`` fallback."""
         has_section = getattr(config, "has_section", lambda _name: False)
+        if has_section("PDF"):
+            value = config.get("PDF", key, fallback=None)
+            if value not in (None, ""):
+                return (value or fallback or "").strip()
         if has_section("Output"):
-            value = config.get("Output", key, fallback=fallback)
-            return (value or fallback or "").strip()
+            value = config.get("Output", key, fallback=None)
+            if value not in (None, ""):
+                return (value or fallback or "").strip()
         return fallback
 
     @staticmethod
@@ -17177,7 +17189,7 @@ class OutputHandler:
         env_override = os.environ.get(env_var, "").strip()
         if env_override:
             candidates.append(env_override)
-        config_value = OutputHandler._output_option(config, config_key)
+        config_value = OutputHandler._pdf_option(config, config_key)
         if config_value:
             candidates.append(config_value)
 
@@ -17416,7 +17428,7 @@ class OutputHandler:
 
     @staticmethod
     def _typst_font_paths(config):
-        raw = OutputHandler._output_option(config, "typst_fonts")
+        raw = OutputHandler._pdf_option(config, "typst_fonts")
         if not raw:
             return []
         directories = []
@@ -17566,7 +17578,7 @@ class OutputHandler:
             logger.debug("pandoc binary not found; skipping the pandoc PDF engine")
             return False
 
-        pdf_engine = OutputHandler._output_option(config, "pandoc_pdf_engine")
+        pdf_engine = OutputHandler._pdf_option(config, "pandoc_pdf_engine")
         if not pdf_engine:
             for candidate in OutputHandler._PANDOC_PDF_ENGINES:
                 if shutil.which(candidate):
@@ -17575,18 +17587,18 @@ class OutputHandler:
         if not pdf_engine:
             logger.warning(
                 "pandoc is installed but none of its PDF engines (%s) was found; "
-                "set [Output] pandoc_pdf_engine",
+                "set [PDF] pandoc_pdf_engine",
                 ", ".join(OutputHandler._PANDOC_PDF_ENGINES),
             )
             return False
 
         extra_args = []
-        raw_args = OutputHandler._output_option(config, "pandoc_args")
+        raw_args = OutputHandler._pdf_option(config, "pandoc_args")
         if raw_args:
             try:
                 extra_args = shlex.split(raw_args)
             except ValueError as e:
-                logger.warning("Could not parse [Output] pandoc_args (%s); ignoring them", e)
+                logger.warning("Could not parse [PDF] pandoc_args (%s); ignoring them", e)
 
         output_pdf = os.path.abspath(filepath)
         directory = os.path.dirname(output_pdf)
@@ -17708,7 +17720,7 @@ class OutputHandler:
                 logger.info("PDF engine: %s", used_engine)
         else:
             logger.error(
-                "Failed to generate PDF. Configure [Output] pdf_engine (playwright, chrome, "
+                "Failed to generate PDF. Configure [PDF] engine (playwright, chrome, "
                 "weasyprint) and make sure one of them is usable: the optional Playwright "
                 "extra (`uv sync --extra browser` + `uv run playwright install --with-deps "
                 "chromium`), a local Chrome/Chromium build ([Browser] chromium_executable / "
@@ -18507,8 +18519,20 @@ def _bookmark_conversion_requested(args):
     )
 
 
+def _resolve_bookmark_directory(config):
+    """Resolve the bookmark output directory from config.
+
+    ``[Output] bookmark_dir`` is the primary setting; ``[Bookmark] dir`` is
+    accepted for backward compatibility with the initial bookmark release.
+    """
+    configured = (config.get("Output", "bookmark_dir", fallback=None) or "").strip()
+    if not configured:
+        configured = (config.get("Bookmark", "dir", fallback=None) or "").strip()
+    return resolve_user_path(configured or "./bookmarks")
+
+
 def _resolve_bookmark_settings(args, config):
-    """Merge CLI overrides with the ``[Bookmark]`` section."""
+    """Merge CLI overrides with the bookmark configuration."""
     args = args or argparse.Namespace()
     bookmark_flag = bool(getattr(args, "bookmark", False))
     raindrop_flag = bool(getattr(args, "raindrop", False))
@@ -18521,9 +18545,12 @@ def _resolve_bookmark_settings(args, config):
         configured_format = "url"
     bookmark_format = (explicit_format or configured_format) if write_local else "none"
 
-    directory = getattr(args, "bookmark_dir", None) or config.get_path(
-        "Bookmark", "dir", fallback="./bookmarks"
-    ) or resolve_user_path("./bookmarks")
+    requested_directory = getattr(args, "bookmark_dir", None)
+    directory = (
+        resolve_user_path(requested_directory)
+        if requested_directory
+        else _resolve_bookmark_directory(config)
+    )
     tags = BookmarkHandler._split_tags(
         getattr(args, "bookmark_tags", None) or config.get("Bookmark", "tags", fallback="")
     )
@@ -20564,7 +20591,7 @@ Exit status is 0 on success and non-zero when the input could not be processed.
     group.add_argument(
         "--bookmark-dir",
         metavar="DIR",
-        help="Directory for bookmark files (default: [Bookmark] dir)",
+        help="Directory for bookmark files (default: [Output] bookmark_dir)",
     )
     group.add_argument(
         "--bookmark-tags",

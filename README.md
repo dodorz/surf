@@ -71,7 +71,7 @@ WeasyPrint, typst or pandoc. Install the `browser` extra when you want any of th
 | `--login SITE`, `--export-auth` as a result of it | Interactive login is a *headed* browser window (Obscura is headless-only) in which a human types credentials and passes CAPTCHAs |
 | Zhihu pages | Its `zse-ck` challenge never clears in a headless Obscura session, so the fallback deliberately switches to a visible Playwright window — this happens even with `[Browser] backend = obscura` |
 | `[Browser] backend = playwright`, `-B playwright`, or `[Browser] obscura_fetch = playwright` | You asked for Playwright instead of Obscura's native CDP client. The special-site handlers (Xiaohongshu, WeChat, NCPSSD, GitHub README, Wikipedia, Twitter/X threads, archive.today) then drive Playwright too |
-| `[Output] pdf_engine = playwright`, or `auto` on a host with no Chrome/Chromium binary | Renders the document with Playwright's Chromium (`page.pdf`) |
+| `[PDF] engine = playwright`, or `auto` on a host with no Chrome/Chromium binary | Renders the document with Playwright's Chromium (`page.pdf`) |
 | Archive.today's visible CAPTCHA window | That last-resort window is Playwright; without a desktop session Surf skips it and reports the failure instead |
 
 You do **not** need it for: ordinary and dynamic page fetching (Obscura's native CDP
@@ -314,7 +314,7 @@ unchanged.
 ### PDF
 
 PDFs are rendered from the document's HTML, so a browser is not strictly required. The
-`[Output] pdf_engine` chain is tried in order:
+`[PDF] engine` chain is tried in order:
 
 | Engine | What it uses | Needs |
 | --- | --- | --- |
@@ -325,8 +325,8 @@ PDFs are rendered from the document's HTML, so a browser is not strictly require
 | `pandoc` | Hands the HTML to `pandoc`, which drives typst/weasyprint/xelatex/… | `pandoc` + an engine |
 
 ```ini
-[Output]
-pdf_engine = auto          ; playwright, chrome, weasyprint, typst, pandoc
+[PDF]
+engine = auto              ; playwright, chrome, weasyprint, typst, pandoc
 typst_executable = typst   ; env: SURF_TYPST_EXECUTABLE
 typst_fonts =              ; extra font dirs, comma or ':' separated
 pandoc_executable = pandoc ; env: SURF_PANDOC_EXECUTABLE
@@ -334,7 +334,7 @@ pandoc_pdf_engine =        ; empty = auto-detect
 pandoc_args =              ; e.g. --toc -V CJKmainfont="Noto Serif CJK SC"
 ```
 
-Pick or reorder engines with a comma-separated list, e.g. `pdf_engine = typst,weasyprint`.
+Pick or reorder engines with a comma-separated list, e.g. `engine = typst,weasyprint`.
 Chrome is auto-detected, or set `[Browser] chrome_executable` / `SURF_CHROME_EXECUTABLE`.
 CommonMark tables and fenced code blocks render correctly. CJK text works with any
 installed CJK font.
@@ -387,7 +387,7 @@ uv run surf -h --bookmark "https://example.com"                 # save HTML, the
 The default local format comes from `[Bookmark] format` (`url`, `md`, `both`, or `none`).
 `.url` files are standard Internet Shortcuts (`[InternetShortcut]` + `URL=`); Markdown
 bookmarks reuse Surf's front matter (`title`, `source`, `created`, `updated`, `tags`) and
-contain a link plus the page description. Files go to `[Bookmark] dir`, or `--bookmark-dir`.
+contain a link plus the page description. Files go to `[Output] bookmark_dir`, or `--bookmark-dir`.
 
 Raindrop submission uses the Raindrop REST API and needs a token from
 <https://app.raindrop.io/settings/integrations>:
@@ -855,7 +855,7 @@ lives in the collapsible options panel, whose header summarises the current choi
   format buttons (MD / HTML / PDF / 音频 / Pastebin / 书签) so you can export the same
   result in any format without re-fetching. A 朗读 button generates speech on the spot.
 - **Bookmarks.** The 书签 format writes a `.url` and/or Markdown bookmark file into
-  `[Bookmark] dir` and, when the Raindrop box is checked, submits the source URL to
+  `[Output] bookmark_dir` and, when the Raindrop box is checked, submits the source URL to
   Raindrop. Bookmark options live in the output panel: file format, directory, tags and
   the Raindrop toggle. Raindrop needs `[Bookmark] raindrop_token` or `SURF_RAINDROP_TOKEN`;
   bookmark saves never write a document or run translation.
@@ -941,12 +941,20 @@ model = gpt-3.5-turbo
 target_language = zh-cn             ; translation target
 md_dir = ./notes
 pdf_dir = ./pdf
+bookmark_dir = ./bookmarks          ; bookmark files (created on demand)
 html_dir = ./web
 audio_dir = ./audio
-pdf_engine = auto                   ; playwright, chrome, weasyprint, typst, pandoc
 archive = false                     ; default for --archive
 no_front_matter = false             ; default for --no-front-matter
 html_inline = false                 ; default for --html-inline
+
+[PDF]
+engine = auto                       ; playwright, chrome, weasyprint, typst, pandoc
+typst_executable = typst            ; env: SURF_TYPST_EXECUTABLE
+typst_fonts =                       ; extra font dirs
+pandoc_executable = pandoc          ; env: SURF_PANDOC_EXECUTABLE
+pandoc_pdf_engine =                 ; empty = auto-detect
+pandoc_args =                       ; e.g. --toc -V CJKmainfont="Noto Serif CJK SC"
 
 [Content]
 extractor = auto                    ; auto, readability, trafilatura, raw
@@ -983,7 +991,6 @@ max_images = 20                     ; 0 = no limit; --ocr-max-images overrides
 
 [Bookmark]
 format = url                        ; none, url, md, both
-; dir = ./bookmarks                ; created on demand
 ; fetch_metadata = true            ; best-effort title/description fetch
 ; tags = reading, science
 raindrop = false                    ; submit every --bookmark to Raindrop
