@@ -15,7 +15,7 @@ After extraction, a shared cleanup pass removes boilerplate that surrounds an ar
 Anti-bot interstitials are retried with rotated TLS fingerprints before a browser is launched: the curl-cffi profiles go Chrome → Safari, because DataDome (`nytimes.com`) rejects the Chromium handshake while Cloudflare (`theatlantic.com`) rejects Safari. A single fixed profile always fails on one side or the other.
 Before this mapping is checked, common short URLs (`t.co`, `bit.ly`, `tinyurl.com`, `xhslink.com`, `xhslink.cn`, `pca.st`, plus the publishers' own shorteners `nyti.ms`, `wapo.st`, `on.wsj.com`, `bloom.bg`, `tny.sh`, `ti.me`, `reut.rs`, `lat.ms`, `theatl.re`, `econ.st`, `da.gd`, `t.ly`) are resolved to their final long URL so matching, default policies, fetching, paywall detection and front matter `source` all use the canonical target. The order is deliberate: paywall detection keys off the article host, so it must never run on the shortener's host. Shorteners that answer with a click-through page instead of a redirect are handled by reading the destination link out of that page. When the input itself is not a URL but free-form share text containing one (for example a copied Xiaohongshu share message), the first URL is extracted before this resolution runs. Xiaohongshu short links are special: anonymous requests are bounced to `shard.xiaohongshu.com` and then to the `rednote.com` login wall, so an `xhslink` input that resolves to a `rednote.com` note is retried on the equivalent `www.xiaohongshu.com` address by the handler.
 
-> Browser backend note: the headless browser steps described for the handlers below (including Twitter/X, WeChat, Xiaohongshu, NCPSSD, GitHub, Wikipedia, Weibo/Threads, and the paywall archive-snapshot fallback) all use the backend configured by `[Browser] backend` (`playwright` or `obscura`). These handlers automate a real page (locators, waits, downloads), so they require the optional Playwright extra (`uv sync --extra browser`); the generic headless dynamic-page fetch does not — it drives Obscura over the raw DevTools protocol. Zhihu's browser fallback is an exception: it always launches the visible Playwright browser, because Zhihu's `zse-ck` challenge does not resolve in a headless session. Only headed interactive login, PDF generation (with a local Chrome/Chromium CLI fallback), and the NCPSSD full-text PDF download use Playwright outside those handlers.
+> Browser backend note: the headless browser steps described for the handlers below (including Twitter/X, WeChat, Juejin, Xiaohongshu, NCPSSD, GitHub, Wikipedia, Weibo/Threads, and the paywall archive-snapshot fallback) all use the backend configured by `[Browser] backend` (`playwright` or `obscura`). These handlers automate a real page (locators, waits, downloads), so they require the optional Playwright extra (`uv sync --extra browser`); the generic headless dynamic-page fetch does not — it drives Obscura over the raw DevTools protocol. Zhihu's browser fallback is an exception: it always launches the visible Playwright browser, because Zhihu's `zse-ck` challenge does not resolve in a headless session. Juejin also retries with Playwright when its configured backend stops on the proof-of-work shell. Only headed interactive login, PDF generation (with a local Chrome/Chromium CLI fallback), and the NCPSSD full-text PDF download use Playwright outside those handlers.
 Each site entry may define:
 - `patterns`: URL regex list
 - `handler`: handler function
@@ -39,6 +39,7 @@ If wallhop cannot help, Surf looks up an existing archive snapshot before failin
 - Twitter/X
 - WeChat Official Accounts
 - Zhihu
+- Juejin
 - Xiaohongshu
 - GitHub
 - Wikipedia
@@ -188,6 +189,29 @@ For exact regex patterns and handler names, see `SPECIAL_SITE_HANDLERS` in `surf
 - Filters links starting with `https://zhida.zhihu.com/search` from the extracted body while preserving visible text.
 - Source URL, author, created time, and updated time are written to front matter instead of leading body paragraphs; author names are stripped of zero-width padding first.
 - Upvote/comment counts are not emitted into the body.
+
+### Juejin
+
+**Domains**:
+- `juejin.cn`
+
+**Matching pattern**:
+```regex
+^https?://(www\.)?juejin\.cn/post/\d+
+```
+
+**Handler**: `Fetcher._fetch_juejin_article`
+
+**Processing flow**:
+1. Juejin answers plain HTTP clients with a small proof-of-work anti-bot shell (an inline `setInterval` hash loop followed by `Please wait...` and a page reload).
+2. The handler forces a headless browser fetch with the direct connection by default; the configured backend is used first.
+3. If the configured backend is Obscura and it stops on the challenge page, the handler retries explicitly with Playwright for the rendered article.
+4. The returned HTML must contain `h1.article-title` or `.article-viewer`; a challenge shell is rejected.
+5. The title comes from JSON-LD `headline` or `h1.article-title`, not Juejin's `<title>` (which concatenates the headline and the first paragraph).
+6. JSON-LD supplies the author, `datePublished`/`dateModified`; the breadcrumb category becomes a front matter tag.
+
+**Fallback behavior**:
+- `no_generic_fallback` is enabled: if the browser fetch cannot produce the article, Surf reports a failure instead of saving the anti-bot shell as content.
 
 ### Social Thread Sites (Twitter/X, Bluesky, Weibo, Threads)
 - Default thread direction: `after`; default author scope: `all`.

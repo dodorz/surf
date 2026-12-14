@@ -11,7 +11,7 @@
 
 本文档中的常见短网址（`t.co`、`bit.ly`、`tinyurl.com`、`xhslink.com`、`xhslink.cn`、`pca.st`，以及媒体自己的短链 `nyti.ms`、`wapo.st`、`on.wsj.com`、`bloom.bg`、`tny.sh`、`ti.me`、`reut.rs`、`lat.ms`、`theatl.re`、`econ.st`、`da.gd`、`t.ly`）会在特殊网站匹配前解析为最终长网址，匹配规则、抓取、付费墙判断和 front matter 的 `source` 默认使用 canonical URL。这个顺序是有意为之：付费墙判断依据文章域名，绝不能在短链域名上进行。对不跳转、改用点击确认页的短链，会从该页面中读出目标地址。
 
-> 浏览器后端说明：下文处理器中描述的无头浏览器步骤（含 Twitter/X、知乎、微信公众号、小红书、NCPSSD、GitHub、Wikipedia、微博/Threads、付费墙 archive 快照等）统一使用配置文件 `[Browser] backend` 指定的后端（`playwright` 或 `obscura`）。这些处理器会做真实页面自动化（定位元素、等待、下载），因此需要可选的 Playwright extra（`uv sync --extra browser`）；通用无头动态页抓取不需要——它通过原生 DevTools 协议驱动 Obscura。只有有头交互式登录、PDF 生成（未装 Playwright 时回退到本机 Chrome/Chromium 命令行），以及 NCPSSD 全文 PDF 下载仍使用 Playwright。
+> 浏览器后端说明：下文处理器中描述的无头浏览器步骤（含 Twitter/X、知乎、掘金、微信公众号、小红书、NCPSSD、GitHub、Wikipedia、微博/Threads、付费墙 archive 快照等）统一使用配置文件 `[Browser] backend` 指定的后端（`playwright` 或 `obscura`）。这些处理器会做真实页面自动化（定位元素、等待、下载），因此需要可选的 Playwright extra（`uv sync --extra browser`）；通用无头动态页抓取不需要——它通过原生 DevTools 协议驱动 Obscura。掘金是另一个例外：配置后端停在反爬挑战页时，处理器会显式回退 Playwright。只有有头交互式登录、PDF 生成（未装 Playwright 时回退到本机 Chrome/Chromium 命令行），以及 NCPSSD 全文 PDF 下载仍使用 Playwright。
 
 - `patterns`: URL 匹配的正则表达式列表
 - `handler`: 处理函数，接收 `(url, config, proxy_mode_override, custom_proxy_override)` 参数
@@ -39,6 +39,7 @@ Surf 检测到付费墙后会先请求 `wallhop.io`（依次尝试 `https://wall
 - 豆瓣帖子
 - 微信公众号文章
 - 知乎
+- 掘金
 - 小红书
 - GitHub
 - Wikipedia
@@ -346,6 +347,29 @@ surf "https://mp.weixin.qq.com/s/..." -l trans
 - 赞同数 / 评论数不再额外输出为正文一行
 
 ---
+
+### 掘金 (Juejin)
+
+**域名**:
+- `juejin.cn`
+
+**匹配规则**:
+```regex
+^https?://(www\.)?juejin\.cn/post/\d+
+```
+
+**处理函数**: `Fetcher._fetch_juejin_article`
+
+**处理流程**:
+1. 掘金对普通 HTTP 客户端返回一个很小的反爬工作量证明页：内联脚本用 `setInterval` 暴力计算哈希，随后显示 `Please wait...` 并刷新页面。
+2. 处理器强制走无头浏览器抓取，默认使用直连；优先使用配置的 `[Browser] backend`。
+3. 如果配置的后端是 Obscura 且停在挑战页，处理器会显式用 Playwright 重试，等待渲染后的正文。
+4. 返回的 HTML 必须包含 `h1.article-title` 或 `.article-viewer`；挑战页会被拒绝。
+5. 标题取自 JSON-LD 的 `headline` 或 `h1.article-title`，不使用掘金被污染的 `<title>`（它会把标题和正文第一段拼在一起）。
+6. JSON-LD 提供作者、`datePublished`/`dateModified`；面包屑分类写入 front matter 的 tags。
+
+**回退行为**:
+- 启用了 `no_generic_fallback`：浏览器抓不到正文时直接报错，不会把反爬挑战页当作内容保存。
 
 ### 5. 小红书 (Xiaohongshu)
 

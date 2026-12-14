@@ -13,7 +13,7 @@ Surf 把一个网页、一个本地文件或一句搜索词，变成一份去掉
 - **真正的翻译。** 检测语言，调用 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 风格的 LLM 翻译，并把实际发生了什么写进 front matter。长文档按块翻译并自动重试；某一块重试后仍失败时保留该块原文并在日志里告警，而不是整篇放弃翻译。
 - **一套流程五种产物。** Markdown、HTML、PDF、音频、Pastebin，PDF 甚至可以不依赖浏览器。
 - **书签。** 可以把链接存成 `.url` 或 Markdown 书签文件，也可以直接提交到 Raindrop，不需要抓取和转换网页。
-- **认识站点。** Twitter/X、Reddit、Bluesky、微博、Threads、V2EX、微信公众号、知乎、小红书、NCPSSD、Pocket Casts、小宇宙、GitHub、Wikipedia、Foreign Affairs。
+- **认识站点。** Twitter/X、Reddit、Bluesky、微博、Threads、V2EX、微信公众号、知乎、小红书、掘金、NCPSSD、Pocket Casts、小宇宙、GitHub、Wikipedia、Foreign Affairs。
 - **失败不会凭空消失。** 抓不下来的 URL 会写到磁盘，之后可以重试。
 
 ---
@@ -484,10 +484,11 @@ audio_timeout = 120
 
 ## 特殊站点
 
-Surf 内置 Twitter/X、Reddit、Bluesky、微博、Threads、V2EX、微信公众号、知乎、小红书、NCPSSD、Pocket Casts、小宇宙、GitHub、Wikipedia 和 Foreign Affairs 的处理器。要点：
+Surf 内置 Twitter/X、Reddit、Bluesky、微博、Threads、V2EX、微信公众号、知乎、小红书、掘金、NCPSSD、Pocket Casts、小宇宙、GitHub、Wikipedia 和 Foreign Affairs 的处理器。要点：
 
-站点默认值也是同一套机制的一部分：微信、知乎、小红书、NCPSSD、V2EX、BBC 默认不使用代理、不翻译（小红书还默认开启插图 OCR），这些默认值都可以被显式参数覆盖。
+站点默认值也是同一套机制的一部分：微信、知乎、小红书、掘金、NCPSSD、V2EX、BBC 默认不使用代理、不翻译（小红书还默认开启插图 OCR），这些默认值都可以被显式参数覆盖。
 
+- **掘金** 对普通 HTTP 客户端返回反爬工作量证明页，因此处理器强制走无头浏览器（Obscura 卡在挑战页时回退 Playwright），并用 JSON-LD / `h1.article-title` 取标题，而不是被污染的 `<title>`；JSON-LD 里的作者、发布/更新时间、面包屑分类会写入 front matter。
 - **Twitter/X** 优先 `uvx --from twitter-cli twitter` 并复用本机浏览器 Cookie，解析 `t.co` 链接，把 `/user/article/<id>` 规范化为 `/i/article/<id>`，尽量保留主 tweet 的 DOM 以留住行内样式与媒体，X 本身连不通时依次回退 syndication、fxTwitter 和 `api.fxtwitter.com`。
 - **短帖子**（Twitter/X、Bluesky、微博、Threads）标题为 `第一句 - 作者名 on 站点`；长文保留文章自身标题。
 - **Reddit** 读 JSON 评论端点并复用已保存 Cookie；只有显式传 `--thread after|both` 或 `-t` 才包含回复。

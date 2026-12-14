@@ -24,7 +24,7 @@ input ─▶ fetch ─▶ extract ─▶ (OCR) ─▶ translate ─▶ render �
 - **Bookmarks.** Save the URL as a `.url` or Markdown bookmark and/or push it to Raindrop
   without converting the page.
 - **Site-aware.** Twitter/X, Reddit, Bluesky, Weibo, Threads, V2EX, WeChat, Zhihu,
-  Xiaohongshu, NCPSSD, Pocket Casts, Xiaoyuzhou, GitHub, Wikipedia, Foreign Affairs.
+  Xiaohongshu, Juejin, NCPSSD, Pocket Casts, Xiaoyuzhou, GitHub, Wikipedia, Foreign Affairs.
 - **Failures are not lost.** A URL that cannot be fetched is written to disk so you can
   retry it later.
 
@@ -633,13 +633,18 @@ translated independently.
 ## Sites with special handling
 
 Surf ships handlers for Twitter/X, Reddit, Bluesky, Weibo, Threads, V2EX, WeChat Official
-Accounts, Zhihu, Xiaohongshu, NCPSSD, Pocket Casts, Xiaoyuzhou, GitHub, Wikipedia, and
+Accounts, Zhihu, Xiaohongshu, Juejin, NCPSSD, Pocket Casts, Xiaoyuzhou, GitHub, Wikipedia, and
 Foreign Affairs. Highlights:
 
-Site defaults are part of the same system: WeChat, Zhihu, Xiaohongshu, NCPSSD, V2EX, and BBC
-default to no proxy and no translation (Xiaohongshu also enables image OCR), and every one
-of those defaults can be overridden by an explicit flag.
+Site defaults are part of the same system: WeChat, Zhihu, Xiaohongshu, Juejin, NCPSSD,
+V2EX, and BBC default to no proxy and no translation (Xiaohongshu also enables image OCR),
+and every one of those defaults can be overridden by an explicit flag.
 
+- **Juejin** serves an anti-bot proof-of-work shell to plain HTTP clients, so the handler
+  forces a headless browser fetch (falling back to Playwright when Obscura stops on the
+  challenge). It then takes the title from JSON-LD/`h1.article-title` instead of the polluted
+  `<title>`, and records the JSON-LD author, publication/update dates, and breadcrumb
+  category as front matter tags.
 - **Twitter/X** prefers `uvx --from twitter-cli twitter` and reuses local browser cookies,
   resolves `t.co` links, normalises `/user/article/<id>` to `/i/article/<id>`, keeps the
   main tweet DOM so inline emphasis and media survive, and falls back to syndication,

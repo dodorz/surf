@@ -1287,6 +1287,8 @@ def _process_fetched_content(
     social_title = OutputHandler._extract_social_first_sentence_title(html_content, source_url=source_url)
     if social_title:
         title = social_title
+    elif site_name == "juejin" or OutputHandler._is_juejin_url(source_url):
+        title = OutputHandler._extract_juejin_title(html_content, fallback=title) or title
 
     # Strip GitHub boilerplate before translation so the LLM never sees (and
     # never translates) it; a translated copy would not match the cleanup
@@ -6275,6 +6277,55 @@ class Fetcher:
         return None
 
     @staticmethod
+    def _is_juejin_article_page(html_content):
+        if not html_content:
+            return False
+        try:
+            soup = BeautifulSoup(html_content, "html.parser")
+        except Exception:
+            return False
+        return bool(
+            soup.select_one("h1.article-title")
+            or soup.select_one(".article-viewer")
+            or soup.select_one(".article-title")
+        )
+
+    @staticmethod
+    def _fetch_juejin_article(url, config, proxy_mode_override=None, custom_proxy_override=None):
+        """Juejin serves an anti-bot proof-of-work shell to plain HTTP clients."""
+        if proxy_mode_override is None:
+            proxy_mode_override = "no"
+            custom_proxy_override = None
+            logger.info("juejin: Using direct connection for the browser fetch")
+        html_content = Fetcher._fetch_with_browser_sync(
+            url, config, proxy_mode_override, custom_proxy_override
+        )
+        if html_content and Fetcher._is_juejin_article_page(html_content):
+            return html_content
+
+        # Obscura occasionally stops before Juejin's proof-of-work reload
+        # completes. Playwright waits for the rendered article, so use it as a
+        # second, explicit attempt when the configured backend was not it.
+        if Fetcher._browser_backend(config) != "playwright":
+            logger.info("juejin: retrying with Playwright for the rendered article")
+            try:
+                html_content = Fetcher._fetch_with_browser_sync(
+                    url,
+                    config,
+                    proxy_mode_override,
+                    custom_proxy_override,
+                    backend_override="playwright",
+                )
+            except Exception as e:
+                logger.warning(f"juejin: Playwright retry failed: {e}")
+        if not html_content:
+            return None
+        if not Fetcher._is_juejin_article_page(html_content):
+            logger.warning("juejin: browser fetch returned an anti-bot challenge instead of the article")
+            return None
+        return html_content
+
+    @staticmethod
     def _fetch_zhihu_content(url, config, proxy_mode_override=None, custom_proxy_override=None):
         """
         Fetch Zhihu answer/article content via public API first.
@@ -6887,12 +6938,13 @@ class Fetcher:
         custom_proxy_override=None,
         is_twitter_article=False,
         trusted_host_map=None,
+        backend_override=None,
     ):
         """Fetch a page with Playwright's synchronous API."""
         is_zhihu_url = bool(
             re.match(r"^https?://((www\.)?zhihu\.com|zhuanlan\.zhihu\.com)/", url, re.IGNORECASE)
         )
-        backend = Fetcher._browser_backend(config)
+        backend = backend_override or Fetcher._browser_backend(config)
         if backend == "obscura":
             if is_zhihu_url:
                 # Zhihu answers content requests with a zse-ck JS challenge that a
@@ -12394,6 +12446,11 @@ class Fetcher:
         # Text-only interstitials that keep the normal site title
         if "unusual activity from your computer network" in lower:
             return True
+        # Juejin/ByteDance proof-of-work interstitials: a small inline script
+        # brute-forces a hash in setInterval and then reloads. The page has no
+        # usable <title>, just "Please wait...".
+        if "please wait..." in lower and "setinterval" in lower and "challenge" in lower:
+            return True
         return False
 
     @staticmethod
@@ -13708,6 +13765,15 @@ SPECIAL_SITE_HANDLERS = {
             r"^https?://(www\.)?zhihu\.com/p/\d+",
         ],
         "handler": Fetcher._fetch_zhihu_content,
+        "default_no_proxy": True,
+        "default_no_translate": True,
+        "no_generic_fallback": True,
+    },
+    "juejin": {
+        "patterns": [
+            r"^https?://(www\.)?juejin\.cn/post/\d+",
+        ],
+        "handler": Fetcher._fetch_juejin_article,
         "default_no_proxy": True,
         "default_no_translate": True,
         "no_generic_fallback": True,
@@ -15872,6 +15938,89 @@ class OutputHandler:
         return None
 
     @staticmethod
+    def _is_juejin_url(url):
+        return bool(url and re.match(r"^https?://(www\.)?juejin\.cn/post/\d+", url, re.IGNORECASE))
+
+    @staticmethod
+    def _extract_juejin_ldjson(html_content):
+        """Return the BlogPosting JSON-LD object from a Juejin article page."""
+        if not html_content:
+            return {}
+        try:
+            soup = BeautifulSoup(html_content, "html.parser")
+        except Exception:
+            return {}
+        for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+            try:
+                payload = json.loads(script.string or script.get_text() or "")
+            except Exception:
+                continue
+            items = payload if isinstance(payload, list) else [payload]
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("@type") or "").casefold() == "blogposting":
+                    return item
+        return {}
+
+    @staticmethod
+    def _extract_juejin_tags(html_content):
+        """Use the breadcrumb category as a tag, not Juejin's generic keyword list."""
+        if not html_content:
+            return []
+        try:
+            soup = BeautifulSoup(html_content, "html.parser")
+        except Exception:
+            return []
+        for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+            try:
+                payload = json.loads(script.string or script.get_text() or "")
+            except Exception:
+                continue
+            items = payload if isinstance(payload, list) else [payload]
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("@type") or "").casefold() != "breadcrumblist":
+                    continue
+                names = []
+                for element in item.get("itemListElement") or []:
+                    if not isinstance(element, dict):
+                        continue
+                    name = OutputHandler._normalize_frontmatter_scalar(element.get("name"))
+                    if name:
+                        names.append(name)
+                skip = {"稀土掘金", "掘金", "文章", "Juejin"}
+                tags = [name for name in names if name not in skip]
+                if tags:
+                    return [tags[-1]]
+        return []
+
+    @staticmethod
+    def _extract_juejin_title(html_content, fallback=None):
+        """Pick Juejin's article heading instead of its polluted <title> text."""
+        data = OutputHandler._extract_juejin_ldjson(html_content)
+        headline = OutputHandler._normalize_frontmatter_scalar(data.get("headline"))
+        if headline:
+            return headline
+        try:
+            soup = BeautifulSoup(html_content, "html.parser")
+        except Exception:
+            return fallback
+        heading = soup.select_one("h1.article-title") or soup.select_one(".article-title")
+        if heading:
+            text = OutputHandler._normalize_frontmatter_scalar(heading.get_text(" ", strip=True))
+            if text:
+                return text
+        title_tag = soup.find("title")
+        if title_tag:
+            text = OutputHandler._normalize_frontmatter_scalar(title_tag.get_text(" ", strip=True))
+            text = re.sub(r"\s*[-–—]\s*掘金\s*$", "", text).strip()
+            if text:
+                return text
+        return fallback
+
+    @staticmethod
     def _is_twitter_non_article(source_url=None, html_content=None):
         if html_content:
             try:
@@ -16604,6 +16753,35 @@ class OutputHandler:
             metadata["description"] = extracted_description
         if description_override:
             metadata["description"] = OutputHandler.normalize_markdown_encoding(description_override)
+
+        # Juejin's <title> concatenates the headline and the first paragraph,
+        # so JSON-LD/h1 wins there. JSON-LD also carries author and dates.
+        if OutputHandler._is_juejin_url(source_url):
+            juejin_data = OutputHandler._extract_juejin_ldjson(html_content)
+            juejin_title = OutputHandler._extract_juejin_title(html_content)
+            if juejin_title:
+                metadata["title"] = juejin_title
+            if not metadata.get("description") and juejin_data.get("description"):
+                metadata["description"] = OutputHandler.normalize_markdown_encoding(
+                    juejin_data.get("description")
+                )
+            author = juejin_data.get("author") or {}
+            if isinstance(author, dict) and author.get("name"):
+                metadata["author"] = OutputHandler.normalize_markdown_encoding(author["name"])
+            for source_key, target_key in (
+                ("datePublished", "created"),
+                ("dateModified", "updated"),
+            ):
+                value = juejin_data.get(source_key)
+                if not value:
+                    continue
+                try:
+                    metadata[target_key] = _format_front_matter_datetime(date_parser.parse(value))
+                except (ValueError, TypeError):
+                    pass
+            juejin_tags = OutputHandler._extract_juejin_tags(html_content)
+            if juejin_tags:
+                metadata["tags"] = juejin_tags
 
         # 提取发布日期 - 尝试多种常见的meta标签
         date_selectors = [
