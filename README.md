@@ -882,6 +882,9 @@ lives in the collapsible options panel, whose header summarises the current choi
   single Markdown/HTML/PDF/audio document.
 - **Live translation.** With translation enabled the card appears immediately with the
   original text, then refreshes in place when the background translation job finishes.
+  Web translations run one at a time so a batch of queued URLs cannot flood the LLM
+  endpoint. If a requested translation still fails, or any chunk remains in the source
+  language after retries, the save is marked failed instead of reporting success.
 - **Save queue.** Background saves are listed with their state (queued, saving, done,
   failed) and a task counter in the top bar; the panel hides itself once the queue drains.
 - **Site-aware defaults.** Typing a URL applies that site's defaults — sites that keep the

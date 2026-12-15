@@ -100,3 +100,110 @@ def test_save_job_translation_timeout_is_configurable(tmp_path):
         assert surf_web._translation_job_timeout_seconds() == 1800
     finally:
         surf_web.get_config = original
+
+
+def test_translate_if_needed_reports_failed_chunks(monkeypatch):
+    _install_client(monkeypatch, lambda _n, _p: (_ for _ in ()).throw(RuntimeError("down")))
+    source = "An English paragraph that has to be translated."
+    status = {}
+    translated, _title = ContentProcessor.translate_if_needed(
+        source, target_lang="zh-cn", config=_FakeConfig(), status=status
+    )
+    assert translated == source
+    assert status["attempted"] is True
+    assert status["total_chunks"] == 1
+    assert status["failed_chunks"] == 1
+
+
+def test_save_job_rejects_a_result_with_failed_translation(monkeypatch, tmp_path):
+    import surf_web
+    from surf import Config
+
+    config = Config(str(tmp_path / "missing.ini"))
+    monkeypatch.setattr(surf_web, "get_config", lambda: config)
+    monkeypatch.setattr(
+        surf_web,
+        "_process_web_request",
+        lambda data, translate_sync=False: (
+            {
+                "title": "Untranslated",
+                "markdown": "English body",
+                "metadata": {},
+                "translation_status": {
+                    "attempted": True,
+                    "total_chunks": 1,
+                    "failed_chunks": 1,
+                },
+            },
+            "trans",
+            False,
+        ),
+    )
+    job_id = "translation-failed-save"
+    surf_web._store_save_job(
+        job_id,
+        {
+            "status": "pending",
+            "created_at": 0,
+            "updated_at": 0,
+            "data": {
+                "fileType": "md",
+                "saveDir": str(tmp_path),
+                "customTitle": "",
+                "data": {},
+                "formData": {"url": "https://example.com", "lang": "trans", "proxy": "no"},
+            },
+        },
+    )
+    surf_web._run_web_save_job(job_id)
+    job = surf_web._get_save_job(job_id)
+    assert job["status"] == "error"
+    assert "翻译未完成" in job["error"]
+
+
+def test_async_translation_job_reports_failure_instead_of_untranslated_done(monkeypatch, tmp_path):
+    import surf_web
+    from surf import Config
+
+    config = Config(str(tmp_path / "missing.ini"))
+    monkeypatch.setattr(surf_web, "get_config", lambda: config)
+
+    def fake_translate(text, *, status=None, title=None, **kwargs):
+        if status is not None:
+            status.update({"attempted": True, "total_chunks": 1, "failed_chunks": 1})
+        return text, title
+
+    monkeypatch.setattr(surf_web, "_translate_markdown_document", fake_translate)
+    job_id = "translation-failed-job"
+    surf_web._store_translation_job(
+        job_id,
+        {
+            "status": "pending",
+            "created_at": 0,
+            "updated_at": 0,
+            "llm_provider": None,
+            "lang_mode": "trans",
+            "source": {
+                "title": "English title",
+                "original_title": "English title",
+                "raw_markdown": "English body",
+                "metadata": {},
+            },
+        },
+    )
+    surf_web._run_web_translation_job(job_id)
+    job = surf_web._get_translation_job(job_id)
+    assert job["status"] == "error"
+    assert "翻译未完成" in job["error"]
+
+
+def test_translate_if_needed_reports_an_unchanged_result(monkeypatch):
+    _install_client(monkeypatch, lambda _n, prompt: prompt)
+    source = "An English paragraph that has to be translated."
+    status = {}
+    translated, _title = ContentProcessor.translate_if_needed(
+        source, target_lang="zh-cn", config=_FakeConfig(), status=status
+    )
+    assert translated == source
+    assert status["attempted"] is True
+    assert status["unchanged_content"] is True

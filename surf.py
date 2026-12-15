@@ -802,6 +802,7 @@ def _translate_markdown_document(
     config=None,
     llm_provider=None,
     source_site=None,
+    status=None,
 ):
     """Translate markdown while honoring site-specific section rules.
 
@@ -821,6 +822,7 @@ def _translate_markdown_document(
             config=config,
             llm_provider=llm_provider,
             protected_markdown_line_pattern=protected_pattern,
+            **({"status": status} if status is not None else {}),
         )
         if transcript_markdown:
             has_timestamps = bool(re.search(r"\[\d{2}:\d{2}:\d{2}\]", transcript_markdown))
@@ -851,6 +853,7 @@ def _translate_markdown_document(
             config=config,
             llm_provider=llm_provider,
             protected_markdown_line_pattern=protected_pattern,
+            **({"status": status} if status is not None else {}),
         )
 
     if podcast_site and title and " - " in title and translated_title:
@@ -1241,6 +1244,7 @@ def _process_fetched_content(
     custom_proxy_override=None,
     llm_provider=None,
     extractor="auto",
+    translation_status=None,
 ):
     """
     Convert fetched HTML into normalized title/HTML/Markdown output.
@@ -1328,6 +1332,7 @@ def _process_fetched_content(
             config=config,
             llm_provider=llm_provider,
             source_site=source_site,
+            status=translation_status,
         )
         translation_performed = _translation_was_performed(
             original_md,
@@ -1392,6 +1397,7 @@ def _process_fetched_content(
             if direct_markdown_payload and direct_markdown_payload.get("is_pdf")
             else None
         ),
+        "translation_status": translation_status or {},
     }
 
 def _get_version():
@@ -14883,6 +14889,7 @@ class ContentProcessor:
         llm_provider=None,
         protected_markdown_line_pattern=None,
         extra_system_instruction=None,
+        status=None,
     ):
         """
         Detects language and translates (content + title) if necessary using chunking.
@@ -14899,6 +14906,9 @@ class ContentProcessor:
         Returns:
             tuple: (translated_text, translated_title)
         """
+        if status is not None:
+            status.clear()
+            status.update({"attempted": False, "failed_chunks": 0, "total_chunks": 0})
         try:
             protected_lines = []
             translation_text = text
@@ -14912,6 +14922,8 @@ class ContentProcessor:
                 translation_text = re.sub(r"\n{3,}", "\n\n", "\n".join(translatable_lines)).strip()
 
             lang = detect(translation_text[:1000])  # Detect based on first 1000 chars
+            if status is not None:
+                status["detected_lang"] = lang
             logger.info(f"Detected language: {lang}")
         except Exception as e:
             logger.warning(f"Language detection failed: {e}. Assuming translation needed.")
@@ -14923,12 +14935,16 @@ class ContentProcessor:
             or cls._text_appears_to_match_target_language(translation_text, target_lang)
         ):
             logger.info("Language matches target or is already Chinese. Skipping translation.")
+            if status is not None:
+                status["skipped"] = True
             return text, title
 
         logger.info(f"Translating to {target_lang} using LLM...")
 
         if not config:
             logger.error("No configuration provided for translation.")
+            if status is not None:
+                status["error"] = "No configuration provided for translation."
             return text, title
 
         try:
@@ -14942,6 +14958,8 @@ class ContentProcessor:
                 )
             except ValueError as e:
                 logger.error(f"LLM configuration error: {e}")
+                if status is not None:
+                    status["error"] = f"LLM configuration error: {e}"
                 return text, title
 
             client = LlmCompletionClient(llm_config)
@@ -14970,6 +14988,9 @@ class ContentProcessor:
             translated_chunks = []
 
             total_chunks = len(chunks)
+            if status is not None:
+                status["attempted"] = True
+                status["total_chunks"] = total_chunks
             logger.info(f"Content split into {total_chunks} chunks for translation.")
 
             content_system_prompt = (
@@ -15020,6 +15041,8 @@ class ContentProcessor:
                     continue
                 translated_chunks.append(ContentProcessor._extract_from_code_block(completion_text))
 
+            if status is not None:
+                status["failed_chunks"] = failed_chunks
             if failed_chunks:
                 logger.warning(
                     "Translation left %d/%d chunk(s) in the source language. "
@@ -15036,10 +15059,14 @@ class ContentProcessor:
                 translated_text += "\n\n".join(translated_chunks)
             else:
                 translated_text = "\n\n".join(translated_chunks)
+            if status is not None:
+                status["unchanged_content"] = translated_text == text
             return translated_text, translated_title
 
         except Exception as e:
             logger.error(f"Translation failed: {e}")
+            if status is not None:
+                status["error"] = str(e)
             return text, title
 
 def _ocr_needs_space(left_text, right_text):

@@ -117,6 +117,9 @@ _TRANSLATION_JOBS = {}
 _TRANSLATION_JOBS_LOCK = threading.Lock()
 _SAVE_JOBS = {}
 _SAVE_JOBS_LOCK = threading.Lock()
+# A single web translation slot avoids flooding the LLM endpoint when several
+# queued URLs are saved at once. CLI runs are unaffected.
+_WEB_TRANSLATION_LOCK = threading.Semaphore(1)
 
 
 def _apply_root_path():
@@ -3369,14 +3372,25 @@ def _run_web_translation_job(job_id):
             payload = _extract_direct_markdown_payload((source.get("metadata") or {}).get("html_content"))
             if payload:
                 source_site = (payload.get("site_name") or "").strip().lower()
-        translated_markdown, translated_title = _translate_markdown_document(
-            raw_markdown,
-            title=original_title,
-            target_lang=config.get("Output", "target_language", fallback="zh-cn"),
-            config=config,
-            llm_provider=job.get("llm_provider"),
-            source_site=source_site,
-        )
+        translation_status = {}
+        with _WEB_TRANSLATION_LOCK:
+            translated_markdown, translated_title = _translate_markdown_document(
+                raw_markdown,
+                title=original_title,
+                target_lang=config.get("Output", "target_language", fallback="zh-cn"),
+                config=config,
+                llm_provider=job.get("llm_provider"),
+                source_site=source_site,
+                status=translation_status,
+            )
+        if translation_status.get("error"):
+            raise ValueError(f"翻译失败，未保存未翻译内容：{translation_status['error']}")
+        if translation_status.get("failed_chunks"):
+            raise ValueError(
+                "翻译未完成："
+                f"{translation_status['failed_chunks']}/{translation_status.get('total_chunks', 0)} "
+                "个分块仍为原文，未保存"
+            )
         translation_performed = (
             translated_markdown != raw_markdown
             or (translated_title or "") != original_title
@@ -3400,6 +3414,7 @@ def _run_web_translation_job(job_id):
             translated_description=translated_description,
         )
         result["metadata"]["translator"] = translator_model if translation_performed else None
+        result["translation_status"] = translation_status
         _store_translation_job(
             job_id,
             {
@@ -3447,6 +3462,25 @@ def _get_save_job(job_id):
     with _SAVE_JOBS_LOCK:
         job = _SAVE_JOBS.get(job_id)
         return copy.deepcopy(job) if job else None
+
+
+def _web_translation_error(result_data, form_data):
+    """Return a user-facing error when a requested translation did not complete."""
+    lang_mode = str((form_data or {}).get("lang") or "trans").strip().lower()
+    if lang_mode not in {"trans", "both"}:
+        return None
+    status = (result_data or {}).get("translation_status") or {}
+    if not status and (result_data or {}).get("translation_pending"):
+        return "翻译尚未完成，请等待翻译任务结束再保存"
+    if status.get("error"):
+        return f"翻译失败，未保存未翻译内容：{status['error']}"
+    if status.get("failed_chunks"):
+        total = status.get("total_chunks") or 0
+        return (
+            "翻译未完成："
+            f"{status['failed_chunks']}/{total} 个分块仍为原文，未保存"
+        )
+    return None
 
 
 def _run_web_save_job(job_id):
@@ -3543,6 +3577,10 @@ def _run_web_save_job(job_id):
                 resultData = _wait_for_translation_and_get_result(resultData["translation_job_id"])
             if data.get("combine_all"):
                 resultData = build_combined_result_payload(data.get("results", [])) or {}
+
+        translation_error = _web_translation_error(resultData, formData)
+        if translation_error:
+            raise ValueError(translation_error)
 
         defaultDirs = {
             "md": config.get_path("Output", "md_dir", fallback="notes"),
@@ -3977,6 +4015,7 @@ def _process_web_request(data, translate_sync=False):
     translation_pending = False
     translated_description = None
     processed = {}
+    translation_status = {}
     source_is_pdf = False
 
     # Fetch content
@@ -4077,19 +4116,27 @@ def _process_web_request(data, translate_sync=False):
         pipeline_lang_mode = lang_mode
         if not translate_sync and lang_mode in {"trans", "both"}:
             pipeline_lang_mode = "raw"
-        processed = _process_fetched_content(
-            html_content,
-            url,
-            config,
-            site_name=site_name,
-            site_config=site_config,
-            lang_mode=pipeline_lang_mode,
-            ocr_args=build_web_ocr_args(data),
-            proxy_mode_override=proxy_override,
-            custom_proxy_override=custom_proxy,
-            llm_provider=(data.get("llm") or "").strip() or None,
-            extractor=resolve_extractor(config, data.get("extractor")),
-        )
+        def _run_processing():
+            return _process_fetched_content(
+                html_content,
+                url,
+                config,
+                site_name=site_name,
+                site_config=site_config,
+                lang_mode=pipeline_lang_mode,
+                ocr_args=build_web_ocr_args(data),
+                proxy_mode_override=proxy_override,
+                custom_proxy_override=custom_proxy,
+                llm_provider=(data.get("llm") or "").strip() or None,
+                extractor=resolve_extractor(config, data.get("extractor")),
+                translation_status=translation_status,
+            )
+
+        if translate_sync and pipeline_lang_mode in {"trans", "both"}:
+            with _WEB_TRANSLATION_LOCK:
+                processed = _run_processing()
+        else:
+            processed = _run_processing()
         source_url = processed["source_url"]
         content_base_url = processed["content_base_url"]
         title = processed["title"]
@@ -4151,6 +4198,7 @@ def _process_web_request(data, translate_sync=False):
         "translated_title": translated_title if translation_performed else None,
         "translated_description": translated_description if translation_performed else None,
         "translation_pending": translation_pending,
+        "translation_status": translation_status,
         "metadata": {
             "title": title,
             "html_content": html_content,
@@ -4368,6 +4416,10 @@ def save_file():
         source_url = metadata.get("source_url")
         search_query = metadata.get("search_query")
         search_prefix = metadata.get("search_prefix") or ""
+
+        translation_error = _web_translation_error(resultData, data.get("formData"))
+        if translation_error:
+            return jsonify({"success": False, "error": translation_error})
 
         if fileType == "publish":
             md_content = resultData.get("markdown", "")
