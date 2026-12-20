@@ -2450,6 +2450,21 @@ HTML_TEMPLATE = """
         function getCurrentFormData(inputUrl) {
             const form = document.getElementById('surfForm');
             const fd = new FormData(form);
+            // The collapsible options panel lives outside the composer form,
+            // so FormData(form) alone silently drops language, proxy, OCR and
+            // output settings. Merge its named controls explicitly.
+            document.querySelectorAll('#optionsPanel input[name], #optionsPanel select[name], #optionsPanel textarea[name]').forEach((field) => {
+                if (field.disabled) {
+                    return;
+                }
+                if (field.type === 'radio' || field.type === 'checkbox') {
+                    if (field.checked) {
+                        fd.append(field.name, field.value);
+                    }
+                } else {
+                    fd.append(field.name, field.value);
+                }
+            });
             const data = Object.fromEntries(fd.entries());
             if (!data.proxy) {
                 data.proxy = getCheckedRadioValue('proxy') || 'no';

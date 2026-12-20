@@ -614,3 +614,21 @@ def test_ssr_fast_path_uses_saved_user_agent(monkeypatch):
     )
     assert html is not None and fatal is None
     assert captured["user_agent"].endswith("Edge/140.0")
+
+
+def test_rednote_website_login_error_is_unwrapped_to_the_note():
+    note = (
+        "http%3A%2F%2Fwww.rednote.com%2Fdiscovery%2Fitem%2F6b224ceb000000001600a977"
+        "%3Fapp_platform%3Dandroid%26xsec_source%3Dapp_share%26type%3Dnormal"
+        "%26xsec_token%3DCB7VL5jzUGoDyz79xyQRkbtj7AXr3VfAt40FMOirPPCm4%3D"
+    )
+    error_url = (
+        "https://www.rednote.com/website-login/error?redirectPath=" + note
+        + "&error_code=300011&error_msg=%E8%B4%A6%E5%8F%B7%E5%BC%82%E5%B8%B8"
+    )
+    assert Fetcher._is_xiaohongshu_login_url(error_url)
+    assert Fetcher._is_xiaohongshu_risk_url(error_url)
+    unwrapped = Fetcher._unwrap_xiaohongshu_login_redirect(error_url)
+    assert unwrapped.startswith("https://www.rednote.com/discovery/item/6b224ceb")
+    assert "xsec_token=CB7VL5jzUGoDyz79xyQRkbtj7AXr3VfAt40FMOirPPCm4=" in unwrapped
+    assert Fetcher._is_xiaohongshu_content_url(unwrapped)

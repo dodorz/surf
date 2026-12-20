@@ -207,3 +207,18 @@ def test_translate_if_needed_reports_an_unchanged_result(monkeypatch):
     assert translated == source
     assert status["attempted"] is True
     assert status["unchanged_content"] is True
+
+
+def test_empty_text_is_not_sent_to_the_llm():
+    class _NoLlmConfig:
+        def get_llm_config(self, provider=None):
+            raise AssertionError("empty text must not trigger an LLM request")
+
+    status = {}
+    translated, title = ContentProcessor.translate_if_needed(
+        "   \n", title="Empty", target_lang="zh-cn", config=_NoLlmConfig(), status=status
+    )
+    assert translated == "   \n"
+    assert title == "Empty"
+    assert status["skipped"] is True
+    assert status["empty_content"] is True

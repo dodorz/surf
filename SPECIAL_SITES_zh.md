@@ -392,7 +392,7 @@ surf "https://mp.weixin.qq.com/s/..." -l trans
 **特点**:
 - 需要登录才能访问完整内容
 - **SSR 快速路径优先**：笔记 URL（`explore` / `discovery/item`）先用已保存的 Cookie 直接请求服务端渲染的 HTML（约 1 秒内完成、无需浏览器），从 `.note-content` DOM 提取标题/正文、从 `og:image` meta 提取有序图集；仅当该路径不可用时才回退到浏览器抓取
-- 支持短链接自动解析（`xhslink.com` / `xhslink.cn` → `xiaohongshu.com`），解析时带上已保存的 Cookie：未登录的短链请求现在会被跳到 `shard.xiaohongshu.com` 再落到 `rednote.com/login`，丢失笔记地址；带登录态则直接 302 到笔记页
+- 支持短链接自动解析（`xhslink.com` / `xhslink.cn` → `xiaohongshu.com`），解析时带上已保存的 Cookie：未登录的短链请求现在会被跳到 `shard.xiaohongshu.com` 再落到 `rednote.com/login`，丢失笔记地址；带登录态则直接 302 到笔记页；落到 `rednote.com/website-login/error` 时，会从 `redirectPath` 参数里还原真正的笔记 URL，不再把空登录壳当作正文
 - 同时支持 `rednote.com`（小红书国际版前端，与 `xiaohongshu.com` 同后端）：`rednote.com` 的笔记页常被登录墙或精简页替换，因此遇到 `rednote.com` 笔记 URL 时会先尝试等价的 `www.xiaohongshu.com` 地址，拿到完整正文与图集后再回退到原地址
 - 小红书新版/`rednote.com` 笔记页的 DOM 只剩标题和话题行，正文与图集放在页面内嵌的 `__INITIAL_STATE__`（`noteDetailMap`）JSON 里：解析该载荷可取回 `desc`（真正的正文）、`tagList`、`time`（发布时间戳）与完整的 `imageList`，两处来源取其内容更全者，仅剩标题时视为无正文
 - 支持直接粘贴完整分享文本（如 `打开App查看 https://xhslink.cn/o/xxx，复制本条信息`），命令行会先提取其中的 URL

@@ -8046,7 +8046,7 @@ class Fetcher:
             re.search(
                 r"/(?:punish|captcha|antispider|verify|verification|"
                 r"security[_-]?(?:check|verify|authentication)|"
-                r"xsec[_-]?verify|sec[_-]?verify)(?:[/?#.]|$)",
+                r"xsec[_-]?verify|sec[_-]?verify|website-login)(?:[/?#.]|$)",
                 url,
                 re.IGNORECASE,
             )
@@ -8078,7 +8078,7 @@ class Fetcher:
             return False
         path = (parsed.path or "").rstrip("/").lower()
         return path in {"/login", "/signin", "/login/", "/signin/"} or path.startswith(
-            ("/login/", "/signin/")
+            ("/login/", "/signin/", "/website-login/", "/website-login")
         )
 
     # Visible text markers of Xiaohongshu risk-control / verification interstitials.
@@ -14920,6 +14920,13 @@ class ContentProcessor:
                     else:
                         translatable_lines.append(line)
                 translation_text = re.sub(r"\n{3,}", "\n\n", "\n".join(translatable_lines)).strip()
+
+            if not (translation_text or "").strip():
+                logger.info("Nothing to translate: the extracted text is empty.")
+                if status is not None:
+                    status["skipped"] = True
+                    status["empty_content"] = True
+                return text, title
 
             lang = detect(translation_text[:1000])  # Detect based on first 1000 chars
             if status is not None:
