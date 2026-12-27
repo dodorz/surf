@@ -41,6 +41,9 @@ If wallhop cannot help, Surf looks up an existing archive snapshot before failin
 - Zhihu
 - Juejin
 - Xiaohongshu
+- The Guardian
+- The New Yorker
+- Substack
 - GitHub
 - Wikipedia
 - arXiv
@@ -212,6 +215,24 @@ For exact regex patterns and handler names, see `SPECIAL_SITE_HANDLERS` in `surf
 
 **Fallback behavior**:
 - `no_generic_fallback` is enabled: if the browser fetch cannot produce the article, Surf reports a failure instead of saving the anti-bot shell as content.
+
+### Media Article Chrome (The Guardian / The New Yorker / Substack)
+
+These publications do not need a full special fetch handler, but their extracted
+articles keep UI chrome that generic boilerplate stripping misses. After extraction,
+`ContentProcessor._strip_site_specific_boilerplate` removes:
+
+- **The Guardian**: share links whose `href` is a `mailto:` address.
+- **The New Yorker**: "Save this story"/`保存此故事`; "Copy comic link"/`复制漫画链接`;
+  "Shop this comic"/"Buy this comic"/`选购此漫画`/`购买此漫画`; and the article rubric
+  (section) link identified by its `rubric__link` class.
+- **Substack** (including custom newsletter domains detected through `substackcdn.com`):
+  share links carrying `utm_content=share`/`utm_source=substack&utm_medium=email`, share
+  counts/`post-ufi` bars, and previous/next post navigation.
+
+The LLM prompts also instruct the model to keep personal names, author names, bylines,
+publication names, organization names and quoted proper nouns in their original form.
+Surf's front matter author field was already taken from page metadata without translation.
 
 ### Social Thread Sites (Twitter/X, Bluesky, Weibo, Threads)
 - Default thread direction: `after`; default author scope: `all`.

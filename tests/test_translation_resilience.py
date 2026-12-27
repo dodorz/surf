@@ -222,3 +222,23 @@ def test_empty_text_is_not_sent_to_the_llm():
     assert title == "Empty"
     assert status["skipped"] is True
     assert status["empty_content"] is True
+
+
+def test_translation_prompt_keeps_author_names(monkeypatch):
+    captured = {}
+
+    class _Client:
+        def __init__(self, cfg):
+            pass
+
+        def complete(self, system_prompt, user_prompt):
+            captured["system_prompt"] = system_prompt
+            return "译文"
+
+    monkeypatch.setattr(surf, "LlmCompletionClient", _Client)
+    ContentProcessor.translate_if_needed(
+        "An English article body that needs translation.",
+        target_lang="zh-cn",
+        config=_FakeConfig(),
+    )
+    assert "Keep personal names, author names" in captured["system_prompt"]

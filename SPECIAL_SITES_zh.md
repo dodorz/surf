@@ -41,6 +41,9 @@ Surf 检测到付费墙后会先请求 `wallhop.io`（依次尝试 `https://wall
 - 知乎
 - 掘金
 - 小红书
+- 卫报 The Guardian
+- 纽约客 The New Yorker
+- Substack
 - GitHub
 - Wikipedia
 - arXiv
@@ -370,6 +373,22 @@ surf "https://mp.weixin.qq.com/s/..." -l trans
 
 **回退行为**:
 - 启用了 `no_generic_fallback`：浏览器抓不到正文时直接报错，不会把反爬挑战页当作内容保存。
+
+### 媒体文章清理（卫报 / 纽约客 / Substack）
+
+这些媒体不需要完整的专用抓取处理器，但抽取后的正文仍会残留通用清理漏掉的界面元素。
+正文抽取完成后会执行 `ContentProcessor._strip_site_specific_boilerplate`：
+
+- **卫报（The Guardian）**：删除 `href` 为 `mailto:` 的分享链接。
+- **纽约客（The New Yorker）**：删除「Save this story」/「保存此故事」、「Copy comic link」/
+  「复制漫画链接」、「Shop this comic」/「Buy this comic」/「选购此漫画」/「购买此漫画」，
+  以及带 `rubric__link` 类的文章栏目链接。
+- **Substack**（包括通过 `substackcdn.com` 识别的自定义域名通讯）：
+  删除带 `utm_content=share`/`utm_source=substack&utm_medium=email` 的分享链接、
+  `post-ufi` 分享/计数栏，以及上一篇/下一篇导航链接。
+
+翻译提示词同时要求保留人名、作者名、署名、出版物名、机构名和引用的专有名词，不翻译也不音译。
+front matter 里的 `author` 本来就取自页面元数据，不会经过翻译。
 
 ### 5. 小红书 (Xiaohongshu)
 
